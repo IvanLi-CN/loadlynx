@@ -70,6 +70,33 @@ test("buildDevdCompatBaseUrl maps invalid base URLs into DevdApiError", () => {
   ).toThrow("Invalid devd base URL: ::not-a-url::");
 });
 
+test("devd client declares loopback target address space", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ input, init });
+    return new Response(JSON.stringify({ subnets: [], devices: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    await __testDevdJson("http://127.0.0.1:30180", "/api/v1/lan/scan", {
+      method: "POST",
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toBe("http://127.0.0.1:30180/api/v1/lan/scan");
+    expect(calls[0]?.init).toMatchObject({
+      method: "POST",
+      targetAddressSpace: "loopback",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("devd client maps invalid JSON into DevdApiError", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>

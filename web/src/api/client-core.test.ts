@@ -11,6 +11,7 @@ import {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   __testClearDeviceQueues();
 });
 
@@ -31,6 +32,29 @@ test("devd and direct HTTP URLs support WiFi credential backup reads", () => {
     ),
   ).toBe(true);
   expect(supportsBackupWifiCredentials("")).toBe(false);
+});
+
+test("hosted pages cannot read WiFi credentials from LAN or devd devices", () => {
+  vi.stubGlobal("window", {
+    location: { origin: "https://loadlynx.ivanli.cc" },
+  });
+
+  expect(supportsBackupWifiCredentials("http://192.0.2.55")).toBe(false);
+  expect(
+    supportsBackupWifiCredentials(
+      "http://127.0.0.1:24567/api/compat?device_id=ll-001&lease_id=lease-001",
+    ),
+  ).toBe(false);
+
+  vi.stubGlobal("window", {
+    location: { origin: "http://127.0.0.1:22848" },
+  });
+
+  expect(
+    supportsBackupWifiCredentials(
+      "http://127.0.0.1:24567/api/compat?device_id=ll-001&lease_id=lease-001",
+    ),
+  ).toBe(true);
 });
 
 test("device HTTP requests time out instead of staying pending forever", async () => {

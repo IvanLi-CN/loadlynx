@@ -11,7 +11,7 @@ The `/cc` Web owner-facing fast-status path now has a USB/devd-specific split be
 - `mains-aegis:tools/mains-aegis-devd` provides the reference pattern for localhost HTTP/SSE, scan/list/bind/connect, Web USB leases, artifact selection, dry-run flash, reset, monitor, bounded session logs and PSK redaction.
 - `mains-aegis:docs/specs/p8k3d-mains-aegis-devd/SPEC.md` defines the daemon safety model.
 - `mains-aegis:docs/specs/ypfpu-web-management-ui/SPEC.md` defines Web devd, firmware page, USB lease and artifact mismatch behavior.
-- LoadLynx `docs/specs/mdns-and-lan-discovery/SPEC.md` already defines ESP32-S3 hostname and browser subnet scan behavior.
+- LoadLynx `docs/specs/mdns-and-lan-discovery/SPEC.md` already defines ESP32-S3 hostname and devd LAN scan behavior (`POST /api/v1/lan/scan`).
 - LoadLynx `docs/interfaces/network-http-api.md` and `docs/interfaces/uart-link.md` define the current LAN API and dual-MCU control boundary.
 
 ## Implementation Notes

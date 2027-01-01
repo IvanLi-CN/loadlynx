@@ -748,15 +748,7 @@ export function DevicesRoute() {
                       </div>
                     ) : null}
 
-                    {lanScanCompleted && lanScanSubnets.length === 0 ? (
-                      <div className="text-sm text-base-content/60 italic">
-                        {t("devices.scanNoSubnet")}
-                      </div>
-                    ) : null}
-
-                    {lanScanCompleted &&
-                    lanScanSubnets.length > 0 &&
-                    lanScanDevices.length === 0 ? (
+                    {lanScanCompleted && lanScanDevices.length === 0 ? (
                       <div className="text-sm text-base-content/60 italic">
                         {t("overview.managementEmpty")}
                       </div>

@@ -1,7 +1,8 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response, sse::Event, sse::Sse},
     routing::{delete, get, post},
 };
@@ -1153,14 +1154,17 @@ fn router(state: AppState, web_root: Option<PathBuf>, allow_dev_cors: bool) -> R
         .with_state(state);
 
     if allow_dev_cors {
-        router = router.layer(
-            CorsLayer::new()
-                .allow_origin(AllowOrigin::predicate(|origin, _request_parts| {
-                    is_allowed_browser_origin(origin)
-                }))
-                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-                .allow_headers(tower_http::cors::Any),
-        );
+        router = router
+            .layer(
+                CorsLayer::new()
+                    .allow_origin(AllowOrigin::predicate(|origin, _request_parts| {
+                        is_allowed_browser_origin(origin)
+                    }))
+                    .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+                    .allow_headers(tower_http::cors::Any)
+                    .allow_private_network(true),
+            )
+            .layer(middleware::from_fn(add_local_network_allow_header));
     }
 
     if let Some(web_root) = web_root {
@@ -1184,6 +1188,26 @@ fn is_loopback_dev_origin(origin: &HeaderValue) -> bool {
 
 fn is_allowed_browser_origin(origin: &HeaderValue) -> bool {
     is_loopback_dev_origin(origin) || origin.to_str().ok() == Some(LOADLYNX_WEB_ORIGIN)
+}
+
+async fn add_local_network_allow_header(request: Request, next: Next) -> Response {
+    let requested = request
+        .headers()
+        .get("access-control-request-local-network")
+        .and_then(|value| value.to_str().ok())
+        == Some("true");
+    let origin_allowed = request
+        .headers()
+        .get(header::ORIGIN)
+        .is_some_and(is_allowed_browser_origin);
+    let mut response = next.run(request).await;
+    if requested && origin_allowed {
+        response.headers_mut().insert(
+            HeaderName::from_static("access-control-allow-local-network"),
+            HeaderValue::from_static("true"),
+        );
+    }
+    response
 }
 
 fn is_wifi_credentials_origin_allowed(origin: Option<&HeaderValue>) -> bool {
@@ -6075,7 +6099,9 @@ impl IntoResponse for HttpError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
     use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
+    use tower::ServiceExt;
 
     fn test_artifact(artifact_id: &str, target: TargetKind) -> FirmwareArtifact {
         FirmwareArtifact {
@@ -6287,6 +6313,70 @@ mod tests {
         )));
     }
 
+    #[tokio::test]
+    async fn browser_bridge_cors_allows_private_and_local_network_preflight() {
+        let app = router(AppState::new(PathBuf::from(".")), None, true);
+        let request = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/api/v1/lan/scan")
+            .header(header::ORIGIN, LOADLYNX_WEB_ORIGIN)
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "content-type")
+            .header("access-control-request-private-network", "true")
+            .header("access-control-request-local-network", "true")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|value| value.to_str().ok()),
+            Some(LOADLYNX_WEB_ORIGIN)
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-private-network")
+                .and_then(|value| value.to_str().ok()),
+            Some("true")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-local-network")
+                .and_then(|value| value.to_str().ok()),
+            Some("true")
+        );
+    }
+
+    #[tokio::test]
+    async fn wifi_credentials_handler_rejects_hosted_browser_origin() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static(LOADLYNX_WEB_ORIGIN),
+        );
+        let result = compat_wifi_credentials_get(
+            State(AppState::new(PathBuf::from("."))),
+            headers,
+            Query(CompatQuery {
+                device_id: None,
+                lease_id: None,
+                fresh: false,
+                cache: false,
+            }),
+        )
+        .await;
+
+        let error = result.expect_err("hosted origin must be rejected");
+        assert_eq!(error.1, StatusCode::FORBIDDEN);
+        assert_eq!(error.0.code, "forbidden_origin");
+    }
+
     #[test]
     fn private_lan_ipv4_matches_rfc1918_boundaries() {
         assert!(is_private_lan_ipv4(Ipv4Addr::new(10, 0, 0, 1)));
@@ -6330,7 +6420,7 @@ mod tests {
         assert_eq!(lan_subnet_base(Ipv4Addr::new(8, 8, 8, 8), slash_24), None);
     }
 
-    fn complete_identity_fixture() -> Value {
+    fn required_identity_fixture() -> Value {
         json!({
             "device_id": "loadlynx-a1b2c3",
             "digital_fw_version": "digital 0.1.0",
@@ -6347,8 +6437,8 @@ mod tests {
     }
 
     #[test]
-    fn is_loadlynx_identity_requires_complete_identity_shape() {
-        assert!(is_loadlynx_identity(&complete_identity_fixture()));
+    fn is_loadlynx_identity_requires_required_identity_shape() {
+        assert!(is_loadlynx_identity(&required_identity_fixture()));
 
         let mut partial = json!({
             "device_id": "loadlynx-a1b2c3",
@@ -6356,15 +6446,15 @@ mod tests {
         });
         assert!(!is_loadlynx_identity(&partial));
 
-        partial = complete_identity_fixture();
+        partial = required_identity_fixture();
         partial["network"] = json!({"ip": "192.168.1.23", "mac": "aa:bb:cc:dd:ee:ff"});
         assert!(!is_loadlynx_identity(&partial));
 
-        partial = complete_identity_fixture();
+        partial = required_identity_fixture();
         partial["capabilities"] = json!({"api_version": ""});
         assert!(!is_loadlynx_identity(&partial));
 
-        partial = complete_identity_fixture();
+        partial = required_identity_fixture();
         partial["protocol_version"] = json!("1");
         assert!(!is_loadlynx_identity(&partial));
     }

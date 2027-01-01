@@ -72,7 +72,7 @@ LoadLynx 的控制面、Web、PWA 与模拟板固件分别由多个 topic-level 
 
 ### Edge cases / errors
 
-- 缺少 USB/devd、live capabilities、浏览器当前网段或 waiting worker 时必须得到确定且可测试的拒绝/降级行为，不能静默成功。
+- 缺少 USB/devd、live capabilities、可由 `loadlynx-devd` 枚举的私网网段或 waiting worker 时必须得到确定且可测试的拒绝/降级行为，不能静默成功。
 - Storybook 与 mock 环境不得通过测试 shim 掩盖生产模块初始化时的真实副作用。
 
 ## 接口契约（Interfaces & Contracts）
@@ -89,7 +89,7 @@ None。本规格聚合既有契约；接口所有权仍属于下列 References �
   Then 所有写入均由同一 coordinator 发出。
 - Given 用户提供任意 IPv4 地址
   When 触发 LAN scan
-  Then 扫描范围不会因此脱离浏览器当前 `/24`。
+  Then 扫描范围仍只来自本机 `loadlynx-devd` 枚举的私网 `/24`，不接受用户输入作为 seed。
 - Given UART 请求引用缺失或类型不匹配的 live PDO/APDO
   When 模拟板处理请求
   Then 返回 NACK，且不会以 Safe5V fallback 返回成功 ACK。
@@ -113,7 +113,7 @@ None。本规格聚合既有契约；接口所有权仍属于下列 References �
 ### Testing
 
 - Rust host/unit tests 覆盖 CLI/devd transport 与 PD request validation。
-- Web unit/integration tests 覆盖 coordinator、scan derivation、i18n initialization 与 PWA lifecycle。
+- Web unit/integration tests 覆盖 coordinator、devd LAN scan 状态与 i18n initialization 与 PWA lifecycle。
 - Storybook interaction tests 覆盖受影响的稳定 UI states。
 
 ### UI / Storybook

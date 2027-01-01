@@ -212,6 +212,11 @@ function mockDevd<T>(path: string, init?: RequestInit): T {
               hostname: "loadlynx-d68638.local",
             },
             capabilities: {
+              cc_supported: true,
+              cv_supported: true,
+              cp_supported: true,
+              presets_supported: true,
+              preset_count: 5,
               api_version: "2.0.0",
             },
           },

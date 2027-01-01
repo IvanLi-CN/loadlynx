@@ -50,8 +50,32 @@ export function isDevdCompatBaseUrl(baseUrl: string): boolean {
   }
 }
 
+function isLoopbackPageOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return (
+      url.protocol === "http:" &&
+      url.port.length > 0 &&
+      (url.hostname === "localhost" ||
+        url.hostname === "127.0.0.1" ||
+        url.hostname === "[::1]")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function supportsBackupWifiCredentials(baseUrl: string): boolean {
-  return Boolean(baseUrl);
+  if (!baseUrl) {
+    return false;
+  }
+  if (isMockBaseUrl(baseUrl)) {
+    return true;
+  }
+  if (typeof window === "undefined") {
+    return true;
+  }
+  return isLoopbackPageOrigin(window.location.origin);
 }
 
 const DEVICE_HTTP_TIMEOUT_MS = 15_000;

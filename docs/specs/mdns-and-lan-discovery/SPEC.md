@@ -182,7 +182,7 @@ pub async fn mdns_task(
 - 发现与验证统一通过已有的 HTTP API：
   - `GET /api/v1/identity`
 - LAN 扫描使用本机 devd 的 `POST /api/v1/lan/scan`，不新增独立发现服务；
-- 利用响应中的既有字段（`device_id`、固件版本、`network`、`capabilities.api_version`）作为 LoadLynx 设备的判别依据，按完整 `Identity` 契约严格校验，避免误识别。
+- 利用响应中的既有字段（`device_id`、固件版本、`network`、`capabilities.api_version`）作为 LoadLynx 设备的判别依据，按上述必填字段子集严格校验，避免误识别。
 
 ## 兼容性与迁移
 
@@ -215,7 +215,8 @@ pub async fn mdns_task(
   - 前端应在提示中说明扫描可能失败，并明确这不影响手工添加 IP / `.local` 的主流程。
 - 远端托管的 HTTPS 页面访问 HTTP LAN 设备时：
   - 浏览器会要求 Local Network Access 授权；访问本机 devd bridge 同样遵循该授权；
-  - 发往私网/回环地址的浏览器请求必须声明 `targetAddressSpace: 'local'` 或 `'loopback'`，以获得 Mixed Content 豁免并通过地址空间校验；
+  - 发往私网/回环地址的 fetch 请求必须声明 `targetAddressSpace: 'local'` 或 `'loopback'`，以获得 Mixed Content 豁免并通过地址空间校验；
+  - 浏览器原生 `EventSource` 无法声明 `targetAddressSpace`，因此托管 HTTPS 页面上的状态 SSE 可能无法建立，调用方必须保留轮询降级路径；
   - 真正的网段枚举与探测在 devd 原生进程内完成，不依赖浏览器读取本机 IP。
 
 ## 风险与注意事项
