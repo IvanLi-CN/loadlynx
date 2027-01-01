@@ -1,7 +1,9 @@
+import { withTargetAddressSpace } from "../lib/local-network.ts";
 import type {
   DevdArtifactSelectResponse,
   DevdDevice,
   DevdFlashResponse,
+  DevdLanScanResponse,
   DevdLease,
   DevdScanResponse,
   DevdSession,
@@ -138,13 +140,17 @@ async function devdJson<T>(
 
   let response: Response;
   try {
-    response = await fetch(new URL(path, baseUrl).toString(), {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        ...(init?.headers as Record<string, string> | undefined),
-      },
-    });
+    const url = new URL(path, baseUrl).toString();
+    response = await fetch(
+      url,
+      withTargetAddressSpace(url, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          ...(init?.headers as Record<string, string> | undefined),
+        },
+      }),
+    );
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "devd network request failed";
@@ -183,6 +189,37 @@ async function devdJson<T>(
 function mockDevd<T>(path: string, init?: RequestInit): T {
   if (path === "/api/v1/devices/scan") {
     return { devices: MOCK_DEVD_DEVICES } as T;
+  }
+  if (path === "/api/v1/lan/scan") {
+    return {
+      subnets: ["192.168.31.0/24"],
+      devices: [
+        {
+          ip: "192.168.31.216",
+          base_url: "http://192.168.31.216",
+          hostname: "loadlynx-d68638.local",
+          short_id: "d68638",
+          device_id: "loadlynx-d68638",
+          identity: {
+            device_id: "loadlynx-d68638",
+            hostname: "loadlynx-d68638.local",
+            short_id: "d68638",
+            digital_fw_version: "digital 0.1.0",
+            analog_fw_version: "unknown",
+            protocol_version: 1,
+            uptime_ms: 1234,
+            network: {
+              ip: "192.168.31.216",
+              mac: "b8:f8:62:d6:86:38",
+              hostname: "loadlynx-d68638.local",
+            },
+            capabilities: {
+              api_version: "2.0.0",
+            },
+          },
+        },
+      ],
+    } as T;
   }
   if (path === "/api/v1/devices") {
     return { devices: MOCK_DEVD_DEVICES, leases: [] } as T;
@@ -266,6 +303,14 @@ export async function scanDevdDevices(
   baseUrl: string = DEFAULT_DEVD_BASE_URL,
 ): Promise<DevdScanResponse> {
   return devdJson<DevdScanResponse>(baseUrl, "/api/v1/devices/scan", {
+    method: "POST",
+  });
+}
+
+export async function scanDevdLanDevices(
+  baseUrl: string = DEFAULT_DEVD_BASE_URL,
+): Promise<DevdLanScanResponse> {
+  return devdJson<DevdLanScanResponse>(baseUrl, "/api/v1/lan/scan", {
     method: "POST",
   });
 }

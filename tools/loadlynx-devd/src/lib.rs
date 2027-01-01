@@ -14,7 +14,7 @@ use std::{
     env, fs,
     future::Future,
     io,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     process::Stdio,
     sync::atomic::{AtomicUsize, Ordering},
@@ -27,7 +27,8 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::Command,
-    sync::{Notify, broadcast, oneshot},
+    sync::{Notify, Semaphore, broadcast, oneshot},
+    task::JoinSet,
     time::sleep,
 };
 use tower_http::{
@@ -59,6 +60,7 @@ pub const DEFAULT_ANALOG_PROBE_FILE: &str = ".stm32-port";
 const DEFAULT_DIGITAL_USB_PORT_SELECTOR_SOURCE: &str = ".esp32-port";
 const DEFAULT_ANALOG_PROBE_SELECTOR_SOURCE: &str = ".stm32-port";
 const ESPFLASH_ENV: &str = "LOADLYNX_ESPFLASH";
+const LOADLYNX_WEB_ORIGIN: &str = "https://loadlynx.ivanli.cc";
 const DEFAULT_ESPFLASH: &str = "espflash";
 const PROBE_RS_ENV: &str = "LOADLYNX_PROBE_RS";
 const DEFAULT_PROBE_RS: &str = "probe-rs";
@@ -1085,6 +1087,7 @@ fn router(state: AppState, web_root: Option<PathBuf>, allow_dev_cors: bool) -> R
         .route("/api/v1/ping", get(health))
         .route("/api/v1/devices", get(list_devices))
         .route("/api/v1/devices/scan", post(scan_devices))
+        .route("/api/v1/lan/scan", post(scan_lan_devices))
         .route("/api/v1/devices/{id}/bind", post(bind_device))
         .route("/api/v1/devices/{id}/connect", post(connect_device))
         .route("/api/v1/devices/{id}/disconnect", post(disconnect_device))
@@ -1154,7 +1157,7 @@ fn router(state: AppState, web_root: Option<PathBuf>, allow_dev_cors: bool) -> R
         router = router.layer(
             CorsLayer::new()
                 .allow_origin(AllowOrigin::predicate(|origin, _request_parts| {
-                    is_loopback_dev_origin(origin)
+                    is_allowed_browser_origin(origin)
                 }))
                 .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
                 .allow_headers(tower_http::cors::Any),
@@ -1178,6 +1181,10 @@ fn is_loopback_dev_origin(origin: &HeaderValue) -> bool {
         .iter()
         .filter_map(|prefix| rest.strip_prefix(prefix))
         .any(valid_port)
+}
+
+fn is_allowed_browser_origin(origin: &HeaderValue) -> bool {
+    is_loopback_dev_origin(origin) || origin.to_str().ok() == Some(LOADLYNX_WEB_ORIGIN)
 }
 
 fn valid_port(port: &str) -> bool {
@@ -1262,6 +1269,129 @@ async fn scan_devices(State(state): State<AppState>) -> Result<Json<Value>, Http
         json!({"count": devices.len()}),
     );
     Ok(Json(json!({"devices": devices})))
+}
+
+const LAN_SCAN_PER_HOST_TIMEOUT_MS: u64 = 400;
+const LAN_SCAN_MAX_CONCURRENCY: usize = 24;
+
+fn is_private_lan_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+fn local_lan_subnet_bases() -> Vec<Ipv4Addr> {
+    let mut bases = Vec::new();
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return bases;
+    };
+    for iface in interfaces {
+        let if_addrs::IfAddr::V4(v4) = iface.addr else {
+            continue;
+        };
+        if v4.ip.is_loopback() || !is_private_lan_ipv4(v4.ip) {
+            continue;
+        }
+        let prefix = u32::from(v4.netmask).leading_ones();
+        if prefix == 0 || prefix > 24 {
+            continue;
+        }
+        let [a, b, c, _] = v4.ip.octets();
+        let base = Ipv4Addr::new(a, b, c, 0);
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    }
+    bases
+}
+
+fn is_loadlynx_identity(value: &Value) -> bool {
+    let Some(device_id) = value.get("device_id").and_then(Value::as_str) else {
+        return false;
+    };
+    if device_id.is_empty() {
+        return false;
+    }
+    let Some(api_version) = value
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.get("api_version"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    !api_version.is_empty()
+}
+
+async fn scan_lan_devices() -> Json<Value> {
+    let bases = local_lan_subnet_bases();
+    let subnets = bases
+        .iter()
+        .map(|base| format!("{base}/24"))
+        .collect::<Vec<_>>();
+    if bases.is_empty() {
+        return Json(json!({"subnets": subnets, "devices": []}));
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(LAN_SCAN_PER_HOST_TIMEOUT_MS))
+        .no_proxy()
+        .build()
+    else {
+        return Json(json!({"subnets": subnets, "devices": []}));
+    };
+    let semaphore = Arc::new(Semaphore::new(LAN_SCAN_MAX_CONCURRENCY));
+    let mut tasks = JoinSet::new();
+    for base in bases {
+        let [a, b, c, _] = base.octets();
+        for host in 1u8..=254 {
+            let ip = Ipv4Addr::new(a, b, c, host);
+            let client = client.clone();
+            let semaphore = semaphore.clone();
+            tasks.spawn(async move {
+                let _permit = semaphore.acquire_owned().await.ok()?;
+                let url = format!("http://{ip}/api/v1/identity");
+                let response = client.get(url).send().await.ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
+                let identity: Value = response.json().await.ok()?;
+                if !is_loadlynx_identity(&identity) {
+                    return None;
+                }
+                let hostname = identity
+                    .get("hostname")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let short_id = identity
+                    .get("short_id")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let device_id = identity
+                    .get("device_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                Some(json!({
+                    "ip": ip.to_string(),
+                    "base_url": format!("http://{ip}"),
+                    "hostname": hostname,
+                    "short_id": short_id,
+                    "device_id": device_id,
+                    "identity": identity,
+                }))
+            });
+        }
+    }
+    let mut devices = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        if let Ok(Some(device)) = result {
+            devices.push(device);
+        }
+    }
+    devices.sort_by(|a, b| {
+        let a = a.get("ip").and_then(Value::as_str).unwrap_or("");
+        let b = b.get("ip").and_then(Value::as_str).unwrap_or("");
+        a.cmp(b)
+    });
+    Json(json!({"subnets": subnets, "devices": devices}))
 }
 
 async fn bind_device(
@@ -6101,6 +6231,19 @@ mod tests {
         )));
         assert!(!is_loopback_dev_origin(&HeaderValue::from_static(
             "http://example.com:47821"
+        )));
+    }
+
+    #[test]
+    fn browser_bridge_allows_loopback_and_hosted_web_origins() {
+        assert!(is_allowed_browser_origin(&HeaderValue::from_static(
+            "http://127.0.0.1:22848"
+        )));
+        assert!(is_allowed_browser_origin(&HeaderValue::from_static(
+            LOADLYNX_WEB_ORIGIN
+        )));
+        assert!(!is_allowed_browser_origin(&HeaderValue::from_static(
+            "https://example.com"
         )));
     }
 

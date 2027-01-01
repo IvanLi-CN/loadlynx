@@ -12,6 +12,7 @@ import {
   getDevdSession,
   heartbeatDevdLease,
   scanDevdDevices,
+  scanDevdLanDevices,
   selectDevdArtifact,
 } from "./client.ts";
 import type { DevdTargetKind } from "./types.ts";
@@ -19,6 +20,12 @@ import type { DevdTargetKind } from "./types.ts";
 export function useDevdScan(baseUrl: string = DEFAULT_DEVD_BASE_URL) {
   return useMutation({
     mutationFn: () => scanDevdDevices(baseUrl),
+  });
+}
+
+export function useDevdLanScan(baseUrl: string = DEFAULT_DEVD_BASE_URL) {
+  return useMutation({
+    mutationFn: () => scanDevdLanDevices(baseUrl),
   });
 }
 

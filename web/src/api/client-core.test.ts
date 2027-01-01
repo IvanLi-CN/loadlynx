@@ -58,3 +58,18 @@ test("device HTTP requests time out instead of staying pending forever", async (
     retryable: true,
   });
 });
+
+test("device HTTP requests declare local target address space for LAN URLs", async () => {
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+
+  await __testHttpJsonQueued("http://192.168.31.216", "/api/v1/identity");
+
+  expect(fetchSpy).toHaveBeenCalledWith(
+    "http://192.168.31.216/api/v1/identity",
+    expect.objectContaining({ targetAddressSpace: "local" }),
+  );
+});

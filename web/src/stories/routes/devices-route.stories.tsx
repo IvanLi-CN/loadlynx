@@ -140,3 +140,27 @@ export const DevdLeaseCreated: Story = {
     );
   },
 };
+
+export const LanScanDevd: Story = {
+  parameters: {
+    viewport: { defaultViewport: "loadlynxLarge" },
+  },
+  play: async ({ canvas, userEvent }) => {
+    const openScanButton = await canvas.findByRole(
+      "button",
+      { name: /扫描网络|Scan network/ },
+      { timeout: 5_000 },
+    );
+    await userEvent.click(openScanButton);
+
+    const startButton = await canvas.findByRole("button", {
+      name: /开始扫描|Start scan/,
+    });
+    await userEvent.click(startButton);
+    await waitFor(() => {
+      canvas.getByText(/发现的设备|Discovered devices/);
+      canvas.getByText("loadlynx-d68638.local");
+      canvas.getByText("192.168.31.216");
+    });
+  },
+};

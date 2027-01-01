@@ -980,10 +980,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 }
             }
             Command::Discover { mdns, lan_scan } => {
-                let scan =
+                let devices =
                     request_devd_value(&devd, reqwest::Method::POST, "/api/v1/devices/scan", None)
                         .await?;
-                json!({"mdns_requested": mdns, "lan_scan_requested": lan_scan, "devd": scan})
+                let lan = if lan_scan {
+                    Some(
+                        request_devd_value(&devd, reqwest::Method::POST, "/api/v1/lan/scan", None)
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                json!({
+                    "mdns_requested": mdns,
+                    "lan_scan_requested": lan_scan,
+                    "devd": devices,
+                    "lan": lan
+                })
             }
             Command::Status { url, device } => {
                 ensure_one_status_selector(url.as_ref(), device.as_ref())?;

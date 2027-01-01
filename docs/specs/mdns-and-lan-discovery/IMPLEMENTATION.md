@@ -3,13 +3,14 @@
 ## Status
 
 - Current status: 已完成
-- Last updated: 2025-12-11
+- Last updated: 2027-01-01
 - Origin: migrated from legacy planning docs.
 
 ## Implementation Summary
 
 This canonical companion document was initialized from the legacy plan migration. Detailed implementation evidence remains in the migrated spec body and any referenced PR/HIL notes.
 
+- 2027-01-01 LAN 扫描改由本机 `loadlynx-devd` 执行：枚举本机私网 IPv4 接口并并发探测各 `/24`，Web 通过 `POST /api/v1/lan/scan` 获取结果，移除种子 IP 输入；CLI `discover --lan-scan` 接入同一端点。
 - 2026-08-05 Web `/24` 扫描改为仅从当前页面的私网 IPv4 派生；不再接受任意用户 seed，非私网主机上明确禁用扫描。
 
 ## Milestones

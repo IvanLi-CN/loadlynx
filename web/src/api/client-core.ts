@@ -1,3 +1,5 @@
+import { withTargetAddressSpace } from "../lib/local-network.ts";
+
 const TAB_ID =
   typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
@@ -210,12 +212,15 @@ async function httpJson<T>(
     controller.abort();
   }, DEVICE_HTTP_TIMEOUT_MS);
   try {
-    response = await fetch(url.toString(), {
-      ...init,
-      method,
-      headers,
-      signal: init?.signal ?? controller.signal,
-    });
+    response = await fetch(
+      url.toString(),
+      withTargetAddressSpace(url, {
+        ...init,
+        method,
+        headers,
+        signal: init?.signal ?? controller.signal,
+      }),
+    );
   } catch (error) {
     if (!init?.signal && controller.signal.aborted) {
       throw makeDeviceTimeoutError(

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { HttpApiError } from "../api/client.ts";
 import {
@@ -14,30 +14,25 @@ import { PageContainer } from "../components/layout/page-container.tsx";
 import {
   buildDevdCompatBaseUrl,
   DEFAULT_DEVD_BASE_URL,
+  DevdApiError,
 } from "../devd/client.ts";
-import { useCreateDevdLease, useDevdScan } from "../devd/hooks.ts";
-import type { DevdDevice } from "../devd/types.ts";
+import {
+  useCreateDevdLease,
+  useDevdLanScan,
+  useDevdScan,
+} from "../devd/hooks.ts";
+import type { DevdDevice, DevdLanScanDevice } from "../devd/types.ts";
 import type { StoredDevice } from "../devices/device-store.ts";
 import {
-  type DiscoveredDevice,
   getDeviceControlQueryOptions,
   getDeviceStatusQueryOptions,
-  type ScanProgress,
   upsertRealDevice,
   useAddDeviceMutation,
   useAddRealDeviceMutation,
   useDeviceIdentity,
   useDevicesQuery,
-  useSubnetScanMutation,
 } from "../devices/hooks.ts";
 import { syncDevicesQueryCache } from "../devices/query-cache.ts";
-import {
-  beginManagedScan,
-  cancelManagedScan,
-  clearManagedScan,
-  isManagedScanCurrent,
-} from "../devices/scan-controller.ts";
-import { currentLanSeedFromHostname } from "../devices/scan-subnet.ts";
 import { useDeviceStore } from "../devices/store-context.tsx";
 import {
   getConnectionLabels,
@@ -156,89 +151,45 @@ export function DevicesRoute() {
   const isMutating = addDeviceMutation.isPending;
   const isAddingReal = addRealDeviceMutation.isPending;
 
-  const scanMutation = useSubnetScanMutation();
-  const activeScanControllerRef = useRef<AbortController | null>(null);
+  const devdLanScan = useDevdLanScan();
   const [isScanPanelOpen, setIsScanPanelOpen] = useState(false);
-  const scanSeedIp = useMemo(
-    () => currentLanSeedFromHostname(window.location.hostname),
-    [],
-  );
-  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
-  const [scanResults, setScanResults] = useState<DiscoveredDevice[]>([]);
-  const [scanError, setScanError] = useState<string | null>(null);
+  const [lanScanDevices, setLanScanDevices] = useState<DevdLanScanDevice[]>([]);
+  const [lanScanSubnets, setLanScanSubnets] = useState<string[]>([]);
+  const [lanScanError, setLanScanError] = useState<string | null>(null);
+  const [lanScanCompleted, setLanScanCompleted] = useState(false);
   const devdScan = useDevdScan();
   const createDevdLease = useCreateDevdLease();
   const [devdDevices, setDevdDevices] = useState<DevdDevice[]>([]);
   const [selectedDevdDeviceId, setSelectedDevdDeviceId] = useState("");
   const [devdError, setDevdError] = useState<string | null>(null);
 
-  useEffect(() => {
-    return () => {
-      activeScanControllerRef.current = cancelManagedScan(
-        activeScanControllerRef.current,
-      );
-    };
-  }, []);
-
-  const stopScan = () => {
-    activeScanControllerRef.current = cancelManagedScan(
-      activeScanControllerRef.current,
-    );
-    scanMutation.reset();
-    setScanProgress(null);
-  };
-
-  const startScan = () => {
+  const startLanScan = () => {
     if (isDemoMode) return;
-
-    const controller = beginManagedScan(activeScanControllerRef.current);
-    activeScanControllerRef.current = controller;
-
-    setScanProgress({ scannedCount: 0, totalCount: 0, foundCount: 0 });
-    setScanResults([]);
-    setScanError(null);
-
-    scanMutation.mutate(
-      {
-        options: { seedIp: scanSeedIp ?? "", signal: controller.signal },
-        onProgress: (p: ScanProgress) => {
-          if (
-            isManagedScanCurrent(activeScanControllerRef.current, controller)
-          ) {
-            setScanProgress(p);
-          }
-        },
+    setLanScanError(null);
+    setLanScanCompleted(false);
+    devdLanScan.mutate(undefined, {
+      onSuccess: (payload) => {
+        setLanScanDevices(payload.devices);
+        setLanScanSubnets(payload.subnets);
+        setLanScanCompleted(true);
       },
-      {
-        onSuccess: (data: DiscoveredDevice[]) => {
-          if (
-            isManagedScanCurrent(activeScanControllerRef.current, controller)
-          ) {
-            setScanResults(data);
-          }
-        },
-        onError: (err: Error) => {
-          if (
-            isManagedScanCurrent(activeScanControllerRef.current, controller)
-          ) {
-            setScanError(
-              err instanceof Error
-                ? err.message
-                : t("dashboard.errors.unknown"),
-            );
-          }
-        },
-        onSettled: () => {
-          activeScanControllerRef.current = clearManagedScan(
-            activeScanControllerRef.current,
-            controller,
-          );
-        },
+      onError: (error) => {
+        setLanScanDevices([]);
+        setLanScanSubnets([]);
+        setLanScanError(
+          error instanceof DevdApiError && error.code === "NETWORK_ERROR"
+            ? t("devices.scanDevdUnavailable", {
+                url: DEFAULT_DEVD_BASE_URL,
+              })
+            : error instanceof Error
+              ? error.message
+              : t("dashboard.errors.unknown"),
+        );
       },
-    );
+    });
   };
 
-  const isScanning = scanMutation.isPending;
+  const isScanning = devdLanScan.isPending;
 
   return (
     <PageContainer variant="workspace" className="space-y-8">
@@ -691,9 +642,6 @@ export function DevicesRoute() {
                     type="button"
                     onClick={() => {
                       if (isDemoMode) return;
-                      if (isScanPanelOpen) {
-                        stopScan();
-                      }
                       setIsScanPanelOpen(!isScanPanelOpen);
                     }}
                     disabled={isDemoMode}
@@ -711,67 +659,37 @@ export function DevicesRoute() {
                       <span>{t("devices.scanWarning")}</span>
                     </div>
 
-                    <div className="flex flex-wrap gap-4 items-end">
-                      <div className="min-w-[200px] flex-1 text-xs text-base-content/65">
-                        {scanSeedIp
-                          ? t("devices.currentSubnet", { ip: scanSeedIp })
-                          : t("devices.currentSubnetUnavailable")}
-                      </div>
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
                         type="button"
-                        onClick={startScan}
-                        disabled={isDemoMode || isScanning || !scanSeedIp}
-                        className="ll-button ll-button-primary ll-button-sm"
+                        onClick={startLanScan}
+                        disabled={isDemoMode || isScanning}
+                        className="ll-button ll-button-primary ll-button-sm shrink-0"
                       >
                         {isScanning
                           ? t("devices.scanning")
                           : t("devices.startScan")}
                       </button>
-                      {isScanning ? (
-                        <button
-                          type="button"
-                          className="ll-button ll-button-ghost ll-button-sm"
-                          onClick={stopScan}
-                        >
-                          {t("devices.cancel")}
-                        </button>
+                      {lanScanSubnets.length > 0 ? (
+                        <div className="text-xs text-base-content/65">
+                          {t("devices.scannedSubnets", {
+                            subnets: lanScanSubnets.join(", "),
+                          })}
+                        </div>
                       ) : null}
                     </div>
 
-                    {scanError ? (
+                    {lanScanError ? (
                       <div className="text-error text-sm">
-                        {t("devices.scanFailed", { message: scanError })}
+                        {t("devices.scanFailed", { message: lanScanError })}
                       </div>
                     ) : null}
 
-                    {isScanning && scanProgress ? (
-                      <div className="space-y-2">
-                        <div className="flex justify-between text-xs text-base-content/70">
-                          <span>
-                            {t("devices.scanProgress", {
-                              scannedCount: scanProgress.scannedCount,
-                              totalCount: scanProgress.totalCount,
-                            })}
-                          </span>
-                          <span>
-                            {t("devices.scanFound", {
-                              foundCount: scanProgress.foundCount,
-                            })}
-                          </span>
-                        </div>
-                        <progress
-                          className="progress progress-primary w-full"
-                          value={scanProgress.scannedCount}
-                          max={scanProgress.totalCount}
-                        ></progress>
-                      </div>
-                    ) : null}
-
-                    {scanResults.length > 0 ? (
+                    {lanScanDevices.length > 0 ? (
                       <div>
                         <h5 className="font-bold text-sm mb-2">
                           {t("devices.discoveredDevices", {
-                            count: scanResults.length,
+                            count: lanScanDevices.length,
                           })}
                         </h5>
                         <div className="overflow-x-auto">
@@ -785,7 +703,7 @@ export function DevicesRoute() {
                               </tr>
                             </thead>
                             <tbody>
-                              {scanResults.map((d) => (
+                              {lanScanDevices.map((d) => (
                                 <tr key={d.ip}>
                                   <td>{d.hostname || "-"}</td>
                                   <td className="font-mono">{d.ip}</td>
@@ -802,7 +720,8 @@ export function DevicesRoute() {
                                             d.hostname ||
                                             d.identity.device_id ||
                                             `Device ${d.ip}`,
-                                          baseUrl: `http://${d.ip}`,
+                                          baseUrl:
+                                            d.base_url || `http://${d.ip}`,
                                           identityDeviceId:
                                             d.identity.device_id,
                                           connectionMarks: ["lan"],
@@ -822,7 +741,7 @@ export function DevicesRoute() {
                       </div>
                     ) : null}
 
-                    {scanMutation.isSuccess && scanResults.length === 0 ? (
+                    {lanScanCompleted && lanScanDevices.length === 0 ? (
                       <div className="text-sm text-base-content/60 italic">
                         {t("overview.managementEmpty")}
                       </div>
