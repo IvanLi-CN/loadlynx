@@ -403,9 +403,11 @@ export const resources = {
         hideScan: "收起扫描",
         scanNetwork: "扫描网络…",
         scanWarning:
-          "这会请求本机 loadlynx-devd 枚举当前 LAN 网段并探测 LoadLynx 设备。需要本机运行 loadlynx-devd。",
+          "这会请求本机 loadlynx-devd bridge 枚举当前 LAN 网段并探测 LoadLynx 设备。需要以 --allow-dev-cors 启动本机 bridge。",
         scanDevdUnavailable:
-          "无法连接本机 loadlynx-devd（{{url}}）。请先运行 loadlynx-devd bridge-http --bind 127.0.0.1:30180 --allow-dev-cors 后重试。",
+          "无法连接本机 loadlynx-devd（{{url}}）。请先运行 loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors 后重试。",
+        scanNoSubnet:
+          "本机未发现可扫描的私网 IPv4 网段（需要 10/172.16–31/192.168 私网地址且前缀不大于 /24）。",
         scannedSubnets: "已扫描网段：{{subnets}}",
         scanning: "扫描中…",
         startScan: "开始扫描",
@@ -916,9 +918,11 @@ export const resources = {
         hideScan: "Hide scan",
         scanNetwork: "Scan network...",
         scanWarning:
-          "This asks the local loadlynx-devd to enumerate the current LAN subnets and probe for LoadLynx devices. loadlynx-devd must be running on this machine.",
+          "This asks the local loadlynx-devd bridge to enumerate the current LAN subnets and probe for LoadLynx devices. Start the local bridge with --allow-dev-cors.",
         scanDevdUnavailable:
-          "Cannot reach local loadlynx-devd ({{url}}). Start loadlynx-devd bridge-http --bind 127.0.0.1:30180 --allow-dev-cors and try again.",
+          "Cannot reach local loadlynx-devd ({{url}}). Start loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors and try again.",
+        scanNoSubnet:
+          "No scannable private IPv4 subnet was found on this machine (requires 10/172.16–31/192.168 with prefix <= /24).",
         scannedSubnets: "Scanned subnets: {{subnets}}",
         scanning: "Scanning...",
         startScan: "Start scan",

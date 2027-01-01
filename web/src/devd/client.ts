@@ -198,8 +198,6 @@ function mockDevd<T>(path: string, init?: RequestInit): T {
           ip: "192.168.31.216",
           base_url: "http://192.168.31.216",
           hostname: "loadlynx-d68638.local",
-          short_id: "d68638",
-          device_id: "loadlynx-d68638",
           identity: {
             device_id: "loadlynx-d68638",
             hostname: "loadlynx-d68638.local",

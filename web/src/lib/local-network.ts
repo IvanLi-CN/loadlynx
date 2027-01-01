@@ -1,6 +1,6 @@
-export type TargetAddressSpace = "local" | "loopback";
+type TargetAddressSpace = "local" | "loopback";
 
-export type LocalNetworkRequestInit = RequestInit & {
+type LocalNetworkRequestInit = RequestInit & {
   targetAddressSpace?: TargetAddressSpace;
 };
 
@@ -21,7 +21,7 @@ function isPrivateIpv4(hostname: string): boolean {
   );
 }
 
-export function targetAddressSpaceForHostname(
+function targetAddressSpaceForHostname(
   hostname: string,
 ): TargetAddressSpace | undefined {
   const host = hostname
@@ -57,7 +57,7 @@ export function targetAddressSpaceForHostname(
   return undefined;
 }
 
-export function targetAddressSpaceForUrl(
+function targetAddressSpaceForUrl(
   url: string | URL,
 ): TargetAddressSpace | undefined {
   try {

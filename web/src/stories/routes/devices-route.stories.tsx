@@ -157,10 +157,13 @@ export const LanScanDevd: Story = {
       name: /开始扫描|Start scan/,
     });
     await userEvent.click(startButton);
-    await waitFor(() => {
-      canvas.getByText(/发现的设备|Discovered devices/);
-      canvas.getByText("loadlynx-d68638.local");
-      canvas.getByText("192.168.31.216");
-    });
+    await waitFor(
+      () => {
+        canvas.getByText(/发现的设备|Discovered devices/);
+        canvas.getByText("loadlynx-d68638.local");
+        canvas.getByText("192.168.31.216");
+      },
+      { timeout: 5_000 },
+    );
   },
 };

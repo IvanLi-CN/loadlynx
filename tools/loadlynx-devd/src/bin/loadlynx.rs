@@ -758,6 +758,7 @@ fn ipc_request_for_devd_call(
         ("GET", ["health"]) | ("GET", ["api", "v1", "ping"]) => "health",
         ("GET", ["api", "v1", "devices"]) => "devices.list",
         ("POST", ["api", "v1", "devices", "scan"]) => "devices.scan",
+        ("POST", ["api", "v1", "lan", "scan"]) => "lan.scan",
         ("POST", ["api", "v1", "devices", id, "artifact"]) => {
             params.insert("device_id".to_string(), json!(id));
             merge_body_object(&mut params, body)?;
@@ -2831,6 +2832,14 @@ mod tests {
             request.params.get("lease_id").and_then(Value::as_str),
             Some("lease-1")
         );
+    }
+
+    #[test]
+    fn ipc_request_for_devd_call_maps_lan_scan_to_native_operation() {
+        let request = ipc_request_for_devd_call(reqwest::Method::POST, "/api/v1/lan/scan", None)
+            .expect("lan scan IPC request");
+
+        assert_eq!(request.op, "lan.scan");
     }
 
     #[test]

@@ -55,8 +55,6 @@ export interface DevdLanScanDevice {
   ip: string;
   base_url: string;
   hostname?: string | null;
-  short_id?: string | null;
-  device_id?: string | null;
   identity: Identity;
 }
 

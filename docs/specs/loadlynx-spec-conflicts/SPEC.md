@@ -45,7 +45,7 @@ LoadLynx 的控制面、Web、PWA 与模拟板固件分别由多个 topic-level 
 
 - WiFi `set|clear` 以及 restore 中的 WiFi 写入必须经 USB/devd 独立控制路径；LAN HTTP 和任何 insecure override 必须 fail closed。
 - Calibration mode 的设备写入必须由单一 coordinator 所有，route、layout 与 action 不得绕过协调入口直接竞争写入。
-- LAN 扫描只能从浏览器当前网络事实派生当前 `/24`；不得接受任意用户输入作为跨网段扫描 seed。
+- LAN 扫描只能从本机 `loadlynx-devd` 枚举的私网 IPv4 接口派生当前 `/24`；不得接受任意用户输入作为跨网段扫描 seed。
 - Storybook 加载应用模块时不得由应用代码读写 `localStorage` 或触发真实网络副作用。
 - 模拟板只有在 object position 对应当前 live capability、PDO/APDO 类型和目标范围均有效时才 ACK；无效请求必须 NACK，不得 ACK 后静默回退 Safe5V。
 - `skipWaiting` 与 `clientsClaim` 只能用于明确的 migration worker 路径；operator refresh action 在没有 waiting worker 时也必须完成实际刷新。

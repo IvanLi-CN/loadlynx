@@ -129,6 +129,7 @@ the bridge only when the user has started it locally.
 - `GET /api/v1/ping`
 - `GET /api/v1/devices`
 - `POST /api/v1/devices/scan`
+- `POST /api/v1/lan/scan`
 - `POST /api/v1/devices/{id}/bind`
 - `DELETE /api/v1/devices/{id}/binding`
 - `POST /api/v1/devices/{id}/connect`
@@ -160,7 +161,8 @@ Compatibility endpoints (`/api/v1/identity`, `/api/v1/status`, `/api/v1/network`
   2. Browser-accessible `.local` manual entry.
   3. devd DNS-SD/mDNS scan result.
   4. User-triggered limited `/24` HTTP scan.
-- Browser-only subnet scan remains explicit, bounded, and non-background.
+- LAN subnet scan is explicit, bounded, non-background, and executed by the local devd bridge (`POST /api/v1/lan/scan`).
+- `--allow-dev-cors` permits loopback dev origins and the hosted Web origin; `/api/v1/wifi/credentials` still rejects non-loopback browser origins.
 
 ### USB-HTTP bridge
 

@@ -21,7 +21,7 @@ import {
   useDevdLanScan,
   useDevdScan,
 } from "../devd/hooks.ts";
-import type { DevdDevice, DevdLanScanDevice } from "../devd/types.ts";
+import type { DevdDevice } from "../devd/types.ts";
 import type { StoredDevice } from "../devices/device-store.ts";
 import {
   getDeviceControlQueryOptions,
@@ -153,40 +153,45 @@ export function DevicesRoute() {
 
   const devdLanScan = useDevdLanScan();
   const [isScanPanelOpen, setIsScanPanelOpen] = useState(false);
-  const [lanScanDevices, setLanScanDevices] = useState<DevdLanScanDevice[]>([]);
-  const [lanScanSubnets, setLanScanSubnets] = useState<string[]>([]);
-  const [lanScanError, setLanScanError] = useState<string | null>(null);
-  const [lanScanCompleted, setLanScanCompleted] = useState(false);
   const devdScan = useDevdScan();
   const createDevdLease = useCreateDevdLease();
   const [devdDevices, setDevdDevices] = useState<DevdDevice[]>([]);
   const [selectedDevdDeviceId, setSelectedDevdDeviceId] = useState("");
   const [devdError, setDevdError] = useState<string | null>(null);
+  const devdBridgeBind = useMemo(() => {
+    try {
+      return new URL(DEFAULT_DEVD_BASE_URL).host;
+    } catch {
+      return "127.0.0.1:30180";
+    }
+  }, []);
+
+  const lanScanDevices = devdLanScan.data?.devices ?? [];
+  const lanScanSubnets = devdLanScan.data?.subnets ?? [];
+  const lanScanCompleted = devdLanScan.isSuccess;
+  const lanScanError = (() => {
+    const error = devdLanScan.error;
+    if (!error) return null;
+    if (error instanceof DevdApiError) {
+      if (error.code === "NETWORK_ERROR") {
+        return t("devices.scanDevdUnavailable", {
+          url: DEFAULT_DEVD_BASE_URL,
+          bind: devdBridgeBind,
+        });
+      }
+      if (error.code === "lan_scan_no_subnet") {
+        return t("devices.scanNoSubnet");
+      }
+    }
+    return error instanceof Error
+      ? error.message
+      : t("dashboard.errors.unknown");
+  })();
 
   const startLanScan = () => {
     if (isDemoMode) return;
-    setLanScanError(null);
-    setLanScanCompleted(false);
-    devdLanScan.mutate(undefined, {
-      onSuccess: (payload) => {
-        setLanScanDevices(payload.devices);
-        setLanScanSubnets(payload.subnets);
-        setLanScanCompleted(true);
-      },
-      onError: (error) => {
-        setLanScanDevices([]);
-        setLanScanSubnets([]);
-        setLanScanError(
-          error instanceof DevdApiError && error.code === "NETWORK_ERROR"
-            ? t("devices.scanDevdUnavailable", {
-                url: DEFAULT_DEVD_BASE_URL,
-              })
-            : error instanceof Error
-              ? error.message
-              : t("dashboard.errors.unknown"),
-        );
-      },
-    });
+    devdLanScan.reset();
+    devdLanScan.mutate();
   };
 
   const isScanning = devdLanScan.isPending;
@@ -649,7 +654,9 @@ export function DevicesRoute() {
                   >
                     {isScanPanelOpen
                       ? t("devices.hideScan")
-                      : t("devices.scanNetwork")}
+                      : isScanning
+                        ? t("devices.scanning")
+                        : t("devices.scanNetwork")}
                   </button>
                 </div>
 
@@ -741,7 +748,15 @@ export function DevicesRoute() {
                       </div>
                     ) : null}
 
-                    {lanScanCompleted && lanScanDevices.length === 0 ? (
+                    {lanScanCompleted && lanScanSubnets.length === 0 ? (
+                      <div className="text-sm text-base-content/60 italic">
+                        {t("devices.scanNoSubnet")}
+                      </div>
+                    ) : null}
+
+                    {lanScanCompleted &&
+                    lanScanSubnets.length > 0 &&
+                    lanScanDevices.length === 0 ? (
                       <div className="text-sm text-base-content/60 italic">
                         {t("overview.managementEmpty")}
                       </div>

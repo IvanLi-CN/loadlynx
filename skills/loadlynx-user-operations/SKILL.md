@@ -79,7 +79,7 @@ loadlynx-devd serve
 - `loadlynx-devd bridge-http` is only for browser/Web/debug paths and must bind loopback only:
 
 ```bash
-loadlynx-devd bridge-http --bind 127.0.0.1:30180
+loadlynx-devd bridge-http --bind 127.0.0.1:30180 --allow-dev-cors
 ```
 
 - Keep the bridge running while the browser uses it. Do not expose it on non-loopback interfaces.

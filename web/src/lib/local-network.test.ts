@@ -1,33 +1,31 @@
 import { expect, test } from "vitest";
 
-import {
-  targetAddressSpaceForHostname,
-  targetAddressSpaceForUrl,
-  withTargetAddressSpace,
-} from "./local-network.ts";
+import { withTargetAddressSpace } from "./local-network.ts";
 
 test.each([
-  ["192.168.31.216", "local"],
-  ["10.0.0.5", "local"],
-  ["172.16.4.2", "local"],
-  ["172.31.255.254", "local"],
-  ["169.254.1.9", "local"],
-  ["loadlynx-d68638.local", "local"],
-  ["127.0.0.1", "loopback"],
-  ["localhost", "loopback"],
-  ["[::1]", "loopback"],
-  ["fc00::1", "local"],
-] as const)("classifies %s as %s", (hostname, expected) => {
-  expect(targetAddressSpaceForHostname(hostname)).toBe(expected);
+  ["http://192.168.31.216", "local"],
+  ["http://10.0.0.5", "local"],
+  ["http://172.16.4.2", "local"],
+  ["http://172.31.255.254", "local"],
+  ["http://169.254.1.9", "local"],
+  ["http://loadlynx-d68638.local", "local"],
+  ["http://127.0.0.1", "loopback"],
+  ["http://localhost", "loopback"],
+  ["http://[::1]", "loopback"],
+  ["http://[fc00::1]", "local"],
+] as const)("classifies %s as %s", (url, expected) => {
+  expect(withTargetAddressSpace(url)).toMatchObject({
+    targetAddressSpace: expected,
+  });
 });
 
 test.each([
-  "loadlynx.ivanli.cc",
-  "203.0.113.5",
-  "172.32.0.1",
-  "example.com",
-] as const)("does not classify %s as local or loopback", (hostname) => {
-  expect(targetAddressSpaceForHostname(hostname)).toBeUndefined();
+  "https://loadlynx.ivanli.cc/version.json",
+  "http://203.0.113.5",
+  "http://172.32.0.1",
+  "https://example.com",
+] as const)("does not classify %s as local or loopback", (url) => {
+  expect(withTargetAddressSpace(url)).not.toHaveProperty("targetAddressSpace");
 });
 
 test("declares targetAddressSpace for LAN and loopback requests only", () => {
@@ -57,6 +55,6 @@ test("declares targetAddressSpace for LAN and loopback requests only", () => {
   expect(publicInit).not.toHaveProperty("targetAddressSpace");
 
   expect(
-    targetAddressSpaceForUrl("http://loadlynx-d68638.local/api/v1/identity"),
-  ).toBe("local");
+    withTargetAddressSpace("http://loadlynx-d68638.local/api/v1/identity"),
+  ).toMatchObject({ targetAddressSpace: "local" });
 });

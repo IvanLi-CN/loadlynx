@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderValue, Method, StatusCode},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response, sse::Event, sse::Sse},
     routing::{delete, get, post},
 };
@@ -819,6 +819,7 @@ async fn dispatch_ipc_operation_result(
         "health" => Ok(health().await.0),
         "devices.list" => Ok(list_devices(State(state)).await.0),
         "devices.scan" => Ok(scan_devices(State(state)).await?.0),
+        "lan.scan" => Ok(scan_lan_devices().await?.0),
         "devices.artifact.select" => {
             let id = required_string(&params, "device_id")?;
             let input: ArtifactSelectRequest = serde_json::from_value(params)
@@ -901,9 +902,7 @@ async fn dispatch_ipc_operation_result(
         }
         "compat.wifi.credentials" => {
             let query = compat_query_from_params(params)?;
-            Ok(compat_wifi_credentials_get(State(state), Query(query))
-                .await?
-                .0)
+            Ok(compat_wifi_credentials_get_inner(state, query).await?.0)
         }
         "compat.wifi.post" => {
             let (query, body) = compat_query_and_body(params)?;
@@ -1187,6 +1186,13 @@ fn is_allowed_browser_origin(origin: &HeaderValue) -> bool {
     is_loopback_dev_origin(origin) || origin.to_str().ok() == Some(LOADLYNX_WEB_ORIGIN)
 }
 
+fn is_wifi_credentials_origin_allowed(origin: Option<&HeaderValue>) -> bool {
+    match origin {
+        Some(origin) => is_loopback_dev_origin(origin),
+        None => true,
+    }
+}
+
 fn valid_port(port: &str) -> bool {
     port.parse::<u16>().is_ok()
 }
@@ -1279,29 +1285,37 @@ fn is_private_lan_ipv4(ip: Ipv4Addr) -> bool {
     a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
 }
 
-fn local_lan_subnet_bases() -> Vec<Ipv4Addr> {
+fn lan_subnet_base(ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Ipv4Addr> {
+    if ip.is_loopback() || !is_private_lan_ipv4(ip) {
+        return None;
+    }
+    let prefix = u32::from(netmask).leading_ones();
+    if prefix == 0 || prefix > 24 {
+        return None;
+    }
+    let [a, b, c, _] = ip.octets();
+    Some(Ipv4Addr::new(a, b, c, 0))
+}
+
+fn local_lan_subnet_bases() -> Result<Vec<Ipv4Addr>, HttpError> {
+    let interfaces = if_addrs::get_if_addrs().map_err(|error| {
+        HttpError::retryable(
+            "lan_scan_unavailable",
+            format!("failed to enumerate local network interfaces: {error}"),
+        )
+    })?;
     let mut bases = Vec::new();
-    let Ok(interfaces) = if_addrs::get_if_addrs() else {
-        return bases;
-    };
     for iface in interfaces {
         let if_addrs::IfAddr::V4(v4) = iface.addr else {
             continue;
         };
-        if v4.ip.is_loopback() || !is_private_lan_ipv4(v4.ip) {
-            continue;
-        }
-        let prefix = u32::from(v4.netmask).leading_ones();
-        if prefix == 0 || prefix > 24 {
-            continue;
-        }
-        let [a, b, c, _] = v4.ip.octets();
-        let base = Ipv4Addr::new(a, b, c, 0);
-        if !bases.contains(&base) {
-            bases.push(base);
+        if let Some(base) = lan_subnet_base(v4.ip, v4.netmask) {
+            if !bases.contains(&base) {
+                bases.push(base);
+            }
         }
     }
-    bases
+    Ok(bases)
 }
 
 fn is_loadlynx_identity(value: &Value) -> bool {
@@ -1311,32 +1325,55 @@ fn is_loadlynx_identity(value: &Value) -> bool {
     if device_id.is_empty() {
         return false;
     }
-    let Some(api_version) = value
+    let version_fields_ok = ["digital_fw_version", "analog_fw_version"]
+        .iter()
+        .all(|key| value.get(*key).is_some_and(Value::is_string))
+        && value.get("protocol_version").is_some_and(Value::is_number)
+        && value.get("uptime_ms").is_some_and(Value::is_number);
+    let network_ok = value.get("network").is_some_and(|network| {
+        ["ip", "mac", "hostname"]
+            .iter()
+            .all(|key| network.get(*key).is_some_and(Value::is_string))
+    });
+    let api_version_ok = value
         .get("capabilities")
         .and_then(|capabilities| capabilities.get("api_version"))
         .and_then(Value::as_str)
-    else {
-        return false;
-    };
-    !api_version.is_empty()
+        .is_some_and(|api_version| !api_version.is_empty());
+    version_fields_ok && network_ok && api_version_ok
 }
 
-async fn scan_lan_devices() -> Json<Value> {
-    let bases = local_lan_subnet_bases();
+fn sort_lan_scan_devices(devices: &mut [Value]) {
+    devices.sort_by_key(|device| {
+        device
+            .get("ip")
+            .and_then(Value::as_str)
+            .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
+    });
+}
+
+async fn scan_lan_devices() -> Result<Json<Value>, HttpError> {
+    let bases = local_lan_subnet_bases()?;
     let subnets = bases
         .iter()
         .map(|base| format!("{base}/24"))
         .collect::<Vec<_>>();
     if bases.is_empty() {
-        return Json(json!({"subnets": subnets, "devices": []}));
+        return Err(HttpError::bad_request(
+            "lan_scan_no_subnet",
+            "no scannable private IPv4 subnet found on this machine (requires 10/172.16-31/192.168 with prefix <= /24)",
+        ));
     }
-    let Ok(client) = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(LAN_SCAN_PER_HOST_TIMEOUT_MS))
         .no_proxy()
         .build()
-    else {
-        return Json(json!({"subnets": subnets, "devices": []}));
-    };
+        .map_err(|error| {
+            HttpError::retryable(
+                "lan_scan_client_unavailable",
+                format!("failed to build LAN scan client: {error}"),
+            )
+        })?;
     let semaphore = Arc::new(Semaphore::new(LAN_SCAN_MAX_CONCURRENCY));
     let mut tasks = JoinSet::new();
     for base in bases {
@@ -1360,21 +1397,10 @@ async fn scan_lan_devices() -> Json<Value> {
                     .get("hostname")
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned);
-                let short_id = identity
-                    .get("short_id")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let device_id = identity
-                    .get("device_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
                 Some(json!({
                     "ip": ip.to_string(),
                     "base_url": format!("http://{ip}"),
                     "hostname": hostname,
-                    "short_id": short_id,
-                    "device_id": device_id,
                     "identity": identity,
                 }))
             });
@@ -1386,12 +1412,8 @@ async fn scan_lan_devices() -> Json<Value> {
             devices.push(device);
         }
     }
-    devices.sort_by(|a, b| {
-        let a = a.get("ip").and_then(Value::as_str).unwrap_or("");
-        let b = b.get("ip").and_then(Value::as_str).unwrap_or("");
-        a.cmp(b)
-    });
-    Json(json!({"subnets": subnets, "devices": devices}))
+    sort_lan_scan_devices(&mut devices);
+    Ok(Json(json!({"subnets": subnets, "devices": devices})))
 }
 
 async fn bind_device(
@@ -2734,7 +2756,21 @@ async fn compat_wifi_get(
 
 async fn compat_wifi_credentials_get(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<CompatQuery>,
+) -> Result<Json<Value>, HttpError> {
+    if !is_wifi_credentials_origin_allowed(headers.get(header::ORIGIN)) {
+        return Err(HttpError::forbidden(
+            "forbidden_origin",
+            "WiFi credential reads require a local browser origin or non-browser client",
+        ));
+    }
+    compat_wifi_credentials_get_inner(state, query).await
+}
+
+async fn compat_wifi_credentials_get_inner(
+    state: AppState,
+    query: CompatQuery,
 ) -> Result<Json<Value>, HttpError> {
     let (_, data) = compat_usb_json_request(
         &state,
@@ -6009,6 +6045,10 @@ impl HttpError {
     fn not_found(code: &str, message: impl Into<String>) -> Self {
         Self(error(code, message, false, None), StatusCode::NOT_FOUND)
     }
+
+    fn forbidden(code: &str, message: impl Into<String>) -> Self {
+        Self(error(code, message, false, None), StatusCode::FORBIDDEN)
+    }
 }
 
 fn error(
@@ -6245,6 +6285,117 @@ mod tests {
         assert!(!is_allowed_browser_origin(&HeaderValue::from_static(
             "https://example.com"
         )));
+    }
+
+    #[test]
+    fn private_lan_ipv4_matches_rfc1918_boundaries() {
+        assert!(is_private_lan_ipv4(Ipv4Addr::new(10, 0, 0, 1)));
+        assert!(!is_private_lan_ipv4(Ipv4Addr::new(172, 15, 255, 255)));
+        assert!(is_private_lan_ipv4(Ipv4Addr::new(172, 16, 0, 1)));
+        assert!(is_private_lan_ipv4(Ipv4Addr::new(172, 31, 255, 254)));
+        assert!(!is_private_lan_ipv4(Ipv4Addr::new(172, 32, 0, 1)));
+        assert!(is_private_lan_ipv4(Ipv4Addr::new(192, 168, 0, 1)));
+        assert!(!is_private_lan_ipv4(Ipv4Addr::new(192, 169, 0, 1)));
+        assert!(!is_private_lan_ipv4(Ipv4Addr::new(169, 254, 1, 1)));
+    }
+
+    #[test]
+    fn lan_subnet_base_skips_narrow_or_non_private_interfaces() {
+        let slash_24 = Ipv4Addr::new(255, 255, 255, 0);
+        let slash_25 = Ipv4Addr::new(255, 255, 255, 128);
+        let slash_32 = Ipv4Addr::new(255, 255, 255, 255);
+        let slash_16 = Ipv4Addr::new(255, 255, 0, 0);
+
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(192, 168, 31, 6), slash_24),
+            Some(Ipv4Addr::new(192, 168, 31, 0))
+        );
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(10, 1, 2, 3), slash_16),
+            Some(Ipv4Addr::new(10, 1, 2, 0))
+        );
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(192, 168, 31, 6), slash_25),
+            None
+        );
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(192, 168, 31, 6), slash_32),
+            None
+        );
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(172, 32, 0, 1), slash_24),
+            None
+        );
+        assert_eq!(lan_subnet_base(Ipv4Addr::new(127, 0, 0, 1), slash_24), None);
+        assert_eq!(lan_subnet_base(Ipv4Addr::new(8, 8, 8, 8), slash_24), None);
+    }
+
+    fn complete_identity_fixture() -> Value {
+        json!({
+            "device_id": "loadlynx-a1b2c3",
+            "digital_fw_version": "digital 0.1.0",
+            "analog_fw_version": "analog 0.1.0",
+            "protocol_version": 1,
+            "uptime_ms": 1234,
+            "network": {
+                "ip": "192.168.1.23",
+                "mac": "aa:bb:cc:dd:ee:ff",
+                "hostname": "loadlynx-a1b2c3.local"
+            },
+            "capabilities": {"api_version": "2.0.0"}
+        })
+    }
+
+    #[test]
+    fn is_loadlynx_identity_requires_complete_identity_shape() {
+        assert!(is_loadlynx_identity(&complete_identity_fixture()));
+
+        let mut partial = json!({
+            "device_id": "loadlynx-a1b2c3",
+            "capabilities": {"api_version": "2.0.0"}
+        });
+        assert!(!is_loadlynx_identity(&partial));
+
+        partial = complete_identity_fixture();
+        partial["network"] = json!({"ip": "192.168.1.23", "mac": "aa:bb:cc:dd:ee:ff"});
+        assert!(!is_loadlynx_identity(&partial));
+
+        partial = complete_identity_fixture();
+        partial["capabilities"] = json!({"api_version": ""});
+        assert!(!is_loadlynx_identity(&partial));
+
+        partial = complete_identity_fixture();
+        partial["protocol_version"] = json!("1");
+        assert!(!is_loadlynx_identity(&partial));
+    }
+
+    #[test]
+    fn wifi_credentials_origin_guard_requires_loopback_or_non_browser() {
+        assert!(is_wifi_credentials_origin_allowed(None));
+        assert!(is_wifi_credentials_origin_allowed(Some(
+            &HeaderValue::from_static("http://127.0.0.1:22848")
+        )));
+        assert!(!is_wifi_credentials_origin_allowed(Some(
+            &HeaderValue::from_static(LOADLYNX_WEB_ORIGIN)
+        )));
+        assert!(!is_wifi_credentials_origin_allowed(Some(
+            &HeaderValue::from_static("https://example.com")
+        )));
+    }
+
+    #[test]
+    fn lan_scan_devices_sort_by_numeric_ipv4() {
+        let mut devices = vec![
+            json!({"ip": "192.168.31.10"}),
+            json!({"ip": "192.168.31.2"}),
+            json!({"ip": "192.168.31.100"}),
+        ];
+        sort_lan_scan_devices(&mut devices);
+        let ips = devices
+            .iter()
+            .map(|device| device["ip"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ips, vec!["192.168.31.2", "192.168.31.10", "192.168.31.100"]);
     }
 
     #[test]
