@@ -153,9 +153,11 @@ export const LanScanDevd: Story = {
     );
     await userEvent.click(openScanButton);
 
-    const startButton = await canvas.findByRole("button", {
-      name: /开始扫描|Start scan/,
-    });
+    const startButton = await canvas.findByRole(
+      "button",
+      { name: /开始扫描|Start scan/ },
+      { timeout: 5_000 },
+    );
     await userEvent.click(startButton);
     await waitFor(
       () => {

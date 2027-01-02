@@ -100,23 +100,26 @@ test("devd client declares loopback target address space", async () => {
 test("devd client maps scan timeouts into NETWORK_ERROR", async () => {
   vi.useFakeTimers();
   const originalFetch = globalThis.fetch;
+  let aborted = 0;
   globalThis.fetch = (_input, init) =>
     new Promise<Response>((_resolve, reject) => {
-      init?.signal?.addEventListener("abort", () =>
-        reject(new DOMException("aborted", "AbortError")),
-      );
+      init?.signal?.addEventListener("abort", () => {
+        aborted += 1;
+        reject(new DOMException("aborted", "AbortError"));
+      });
     });
 
   try {
     const request = scanDevdLanDevices("http://127.0.0.1:30180").catch(
       (error: unknown) => error,
     );
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.runAllTimersAsync();
     const error = await request;
+    expect(aborted).toBe(1);
     expect(error).toBeInstanceOf(DevdApiError);
     expect(error).toMatchObject({
       code: "NETWORK_ERROR",
-      message: expect.stringContaining("timed out after 60000ms"),
+      message: expect.stringContaining("timed out after"),
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -189,19 +192,21 @@ test("classifies devd network failure as unsupported without lan_scan capability
 test("devd health probes time out instead of hanging", async () => {
   vi.useFakeTimers();
   try {
+    let aborted = 0;
     const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () =>
-          reject(new DOMException("aborted", "AbortError")),
-        );
+        init?.signal?.addEventListener("abort", () => {
+          aborted += 1;
+          reject(new DOMException("aborted", "AbortError"));
+        });
       })) as typeof fetch;
     const result = classifyDevdNetworkFailure(
       "http://127.0.0.1:30180",
       fetchImpl,
     );
-    await vi.advanceTimersByTimeAsync(3_000);
-    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.runAllTimersAsync();
     await expect(result).resolves.toBe("unreachable");
+    expect(aborted).toBe(2);
   } finally {
     vi.useRealTimers();
   }

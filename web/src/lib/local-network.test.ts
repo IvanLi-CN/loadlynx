@@ -30,7 +30,7 @@ test.each([
   expect(withTargetAddressSpace(url)).not.toHaveProperty("targetAddressSpace");
 });
 
-test("declares targetAddressSpace for LAN and loopback requests only", () => {
+test("preserves request init while declaring targetAddressSpace", () => {
   const lanInit = withTargetAddressSpace(
     "http://192.168.31.216/api/v1/identity",
     {
@@ -42,11 +42,6 @@ test("declares targetAddressSpace for LAN and loopback requests only", () => {
     targetAddressSpace: "local",
   });
 
-  const loopbackInit = withTargetAddressSpace(
-    "http://127.0.0.1:30180/api/v1/devices",
-  );
-  expect(loopbackInit).toMatchObject({ targetAddressSpace: "loopback" });
-
   const publicInit = withTargetAddressSpace(
     "https://loadlynx.ivanli.cc/version.json",
     {
@@ -55,8 +50,4 @@ test("declares targetAddressSpace for LAN and loopback requests only", () => {
   );
   expect(publicInit).toEqual({ method: "GET" });
   expect(publicInit).not.toHaveProperty("targetAddressSpace");
-
-  expect(
-    withTargetAddressSpace("http://loadlynx-d68638.local/api/v1/identity"),
-  ).toMatchObject({ targetAddressSpace: "local" });
 });

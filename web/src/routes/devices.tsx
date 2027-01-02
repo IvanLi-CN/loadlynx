@@ -17,7 +17,6 @@ import {
   classifyDevdNetworkFailure,
   DEFAULT_DEVD_BASE_URL,
   DevdApiError,
-  type DevdNetworkFailureKind,
 } from "../devd/client.ts";
 import {
   useCreateDevdLease,
@@ -103,9 +102,6 @@ type LanScanErrorOptions = {
   devdUrl: string;
   devdBind: string;
   isDevdLoopbackPage: boolean;
-  classifyNetworkFailure?: (
-    baseUrl?: string,
-  ) => Promise<DevdNetworkFailureKind>;
 };
 
 export async function resolveLanScanError(
@@ -127,9 +123,7 @@ export async function resolveLanScanError(
       return t("devices.scanDevdUnsupported");
     }
     if (error.code === "NETWORK_ERROR") {
-      const classify =
-        options.classifyNetworkFailure ?? classifyDevdNetworkFailure;
-      const kind = await classify(devdUrl);
+      const kind = await classifyDevdNetworkFailure(devdUrl);
       if (kind === "unsupported") {
         return t("devices.scanDevdUnsupported");
       }
@@ -874,7 +868,7 @@ export function DevicesRoute() {
 
                     {lanScanCompleted && lanScanDevices.length === 0 ? (
                       <div className="text-sm text-base-content/60 italic">
-                        {t("overview.managementEmpty")}
+                        {t("devices.scanEmpty")}
                       </div>
                     ) : null}
                   </div>

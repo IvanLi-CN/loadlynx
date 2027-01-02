@@ -72,7 +72,7 @@ export function isDevdLoopbackPageOrigin(origin: string): boolean {
   }
 }
 
-export function isLoopbackPageOrigin(origin: string): boolean {
+function isLoopbackPageOrigin(origin: string): boolean {
   try {
     const url = new URL(origin);
     return (
