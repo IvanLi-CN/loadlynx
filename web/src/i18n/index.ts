@@ -66,7 +66,6 @@ export const resources = {
         networkRetry: "网络错误，正在自动重试。",
         httpPartial: "HTTP 部分可用",
         noLiveIdentity: "未获取到实时身份",
-        managementEmpty: "当前子网中未发现 LoadLynx 设备。",
         currentDevice: "当前设备",
         voltage: "电压",
         current: "电流",
@@ -399,20 +398,31 @@ export const resources = {
         state: "状态",
         noDevdDevices: "暂未发现 devd 设备。",
         lanScan: "LAN 扫描",
-        lanScanHint: "在当前网络中搜索 LoadLynx 设备。",
+        lanScanHint: "通过本机 loadlynx-devd 扫描当前 LAN 网段。",
         hideScan: "收起扫描",
         scanNetwork: "扫描网络…",
-        scanWarning: "这会用短 HTTP 探测扫描选中的子网。",
-        seedIp: "种子 IP",
-        currentSubnet: "当前浏览器网段：{{ip}}/24",
-        currentSubnetUnavailable:
-          "当前页面地址不是可扫描的私有 IPv4，无法启动 LAN 扫描。",
+        scanWarning:
+          "这会请求本机 loadlynx-devd bridge 枚举当前 LAN 网段并探测 LoadLynx 设备。需要以 --allow-dev-cors 启动本机 bridge。",
+        scanDevdUnavailable:
+          "无法连接本机 loadlynx-devd（{{url}}）：{{message}}。请先运行 loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors 后重试。",
+        scanDevdOriginBlocked:
+          "浏览器拦截了对本机 loadlynx-devd（{{url}}）的跨源或本地网络请求：{{message}}。请确认 bridge 以 --allow-dev-cors 启动，并允许本站访问本地网络；若已启动仍失败，请将 loadlynx-devd 更新到与当前 Web 页面匹配的 Release 后重试。",
+        scanDevdUnavailableOrBlocked:
+          "无法访问本机 loadlynx-devd（{{url}}）：bridge 可能未启动，或浏览器拦截了跨源/本地网络请求（{{message}}）。请确认已运行 loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors，并允许本站访问本地网络；若已启动仍失败，请将 loadlynx-devd 更新到与当前 Web 页面匹配的 Release 后重试。",
+        scanDevdUnsupported:
+          "本机 loadlynx-devd 不支持 LAN 扫描，请升级到与当前 Web 页面匹配的 Release 后重试。",
+        scanDevdInterfaceUnavailable:
+          "本机 loadlynx-devd 无法枚举网络接口，请检查系统网络配置后重试。",
+        scanDevdClientUnavailable:
+          "本机 loadlynx-devd 无法初始化 LAN 扫描客户端，请重试或更新 loadlynx-devd。",
+        scanNoSubnet:
+          "本机未发现可扫描的私网 IPv4 网段（需要 10/172.16–31/192.168 私网地址且前缀不大于 /24）。",
+        scannedSubnets: "已扫描网段：{{subnets}}",
         scanning: "扫描中…",
-        startScan: "开始扫描",
         cancel: "取消",
+        startScan: "开始扫描",
         scanFailed: "扫描失败：{{message}}",
-        scanProgress: "已扫描 {{scannedCount}} / {{totalCount}} 个主机",
-        scanFound: "发现 {{foundCount}} 台设备",
+        scanEmpty: "当前网络未发现 LoadLynx 设备。",
         discoveredDevices: "发现的设备（{{count}}）",
         hostname: "主机名",
         ip: "IP",
@@ -570,7 +580,6 @@ export const resources = {
         networkRetry: "Network error, retrying automatically.",
         httpPartial: "HTTP Partial",
         noLiveIdentity: "No live identity",
-        managementEmpty: "No LoadLynx devices discovered in this subnet.",
         currentDevice: "Current device",
         voltage: "Voltage",
         current: "Current",
@@ -914,20 +923,32 @@ export const resources = {
         state: "State",
         noDevdDevices: "No devd devices found yet.",
         lanScan: "LAN scan",
-        lanScanHint: "Search the current network for LoadLynx devices.",
+        lanScanHint:
+          "Scan the current LAN through the local loadlynx-devd daemon.",
         hideScan: "Hide scan",
         scanNetwork: "Scan network...",
-        scanWarning: "This scans the selected subnet with short HTTP probes.",
-        seedIp: "Seed IP",
-        currentSubnet: "Current browser subnet: {{ip}}/24",
-        currentSubnetUnavailable:
-          "The current page address is not a scannable private IPv4, so LAN scanning is unavailable.",
+        scanWarning:
+          "This asks the local loadlynx-devd bridge to enumerate the current LAN subnets and probe for LoadLynx devices. Start the local bridge with --allow-dev-cors.",
+        scanDevdUnavailable:
+          "Cannot reach local loadlynx-devd ({{url}}): {{message}}. Start loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors and try again.",
+        scanDevdOriginBlocked:
+          "The browser blocked the cross-origin or local-network request to local loadlynx-devd ({{url}}): {{message}}. Confirm the bridge was started with --allow-dev-cors and allow this site to access local network devices; if it still fails, update loadlynx-devd to the Release matching this Web page and retry.",
+        scanDevdUnavailableOrBlocked:
+          "Cannot reach local loadlynx-devd ({{url}}): the bridge may not be running, or the browser blocked the cross-origin/local-network request ({{message}}). Confirm loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors is running and allow this site to access local network devices; if it still fails, update loadlynx-devd to the Release matching this Web page and retry.",
+        scanDevdUnsupported:
+          "This local loadlynx-devd does not support LAN scanning. Update loadlynx-devd to the Release matching this Web page and try again.",
+        scanDevdInterfaceUnavailable:
+          "Local loadlynx-devd could not enumerate network interfaces. Check the system network configuration and try again.",
+        scanDevdClientUnavailable:
+          "Local loadlynx-devd could not initialize the LAN scan client. Retry or update loadlynx-devd.",
+        scanNoSubnet:
+          "No scannable private IPv4 subnet was found on this machine (requires 10/172.16–31/192.168 with prefix <= /24).",
+        scannedSubnets: "Scanned subnets: {{subnets}}",
         scanning: "Scanning...",
-        startScan: "Start scan",
         cancel: "Cancel",
+        startScan: "Start scan",
         scanFailed: "Scan failed: {{message}}",
-        scanProgress: "Scanned {{scannedCount}} / {{totalCount}} hosts",
-        scanFound: "Found {{foundCount}} devices",
+        scanEmpty: "No LoadLynx devices discovered on the local network.",
         discoveredDevices: "Discovered devices ({{count}})",
         hostname: "Hostname",
         ip: "IP",

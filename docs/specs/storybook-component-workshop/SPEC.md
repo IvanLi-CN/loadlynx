@@ -43,7 +43,7 @@
 - `web/src/devices/device-store.ts`：直接读取/写入 `window.localStorage`。
 - `web/src/routes/device-calibration.tsx`：读取/写入 `window.localStorage`（draft 与 current options）。
 - `web/src/routes/device-settings.tsx`：使用 `window.confirm`（无法组件化测试）。
-- `web/src/devices/scan-hooks.ts`：直接 `fetch(http://<ip>/api/v1/identity)` 扫描子网。
+- `web/src/devd/client.ts`：提供 devd LAN scan mock 入口（`/api/v1/lan/scan`）。
 - `web/src/api/client.ts`：真实 `fetch`；mock backend 还存在定时更新（例如 mock status uptime tick）。
 - `web/src/app.tsx`：`fetch("/version.json")`（虽然当前不在主入口使用，但属于项目内组件）。
 

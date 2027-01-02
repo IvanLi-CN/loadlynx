@@ -1,7 +1,8 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
-    http::{HeaderValue, Method, StatusCode},
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response, sse::Event, sse::Sse},
     routing::{delete, get, post},
 };
@@ -14,7 +15,7 @@ use std::{
     env, fs,
     future::Future,
     io,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     process::Stdio,
     sync::atomic::{AtomicUsize, Ordering},
@@ -27,7 +28,8 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::Command,
-    sync::{Notify, broadcast, oneshot},
+    sync::{Notify, Semaphore, broadcast, oneshot},
+    task::JoinSet,
     time::sleep,
 };
 use tower_http::{
@@ -59,6 +61,7 @@ pub const DEFAULT_ANALOG_PROBE_FILE: &str = ".stm32-port";
 const DEFAULT_DIGITAL_USB_PORT_SELECTOR_SOURCE: &str = ".esp32-port";
 const DEFAULT_ANALOG_PROBE_SELECTOR_SOURCE: &str = ".stm32-port";
 const ESPFLASH_ENV: &str = "LOADLYNX_ESPFLASH";
+const LOADLYNX_WEB_ORIGIN: &str = "https://loadlynx.ivanli.cc";
 const DEFAULT_ESPFLASH: &str = "espflash";
 const PROBE_RS_ENV: &str = "LOADLYNX_PROBE_RS";
 const DEFAULT_PROBE_RS: &str = "probe-rs";
@@ -169,6 +172,7 @@ impl DevdConfig {
 pub struct AppState {
     inner: Arc<Mutex<DevdState>>,
     serial: Arc<Mutex<SerialOwnerRegistry>>,
+    lan_scan_semaphore: Arc<Semaphore>,
     events: broadcast::Sender<DevdEvent>,
     repo_root: PathBuf,
     #[cfg(test)]
@@ -817,6 +821,7 @@ async fn dispatch_ipc_operation_result(
         "health" => Ok(health().await.0),
         "devices.list" => Ok(list_devices(State(state)).await.0),
         "devices.scan" => Ok(scan_devices(State(state)).await?.0),
+        "lan.scan" => Ok(scan_lan_devices(State(state)).await?.0),
         "devices.artifact.select" => {
             let id = required_string(&params, "device_id")?;
             let input: ArtifactSelectRequest = serde_json::from_value(params)
@@ -899,9 +904,7 @@ async fn dispatch_ipc_operation_result(
         }
         "compat.wifi.credentials" => {
             let query = compat_query_from_params(params)?;
-            Ok(compat_wifi_credentials_get(State(state), Query(query))
-                .await?
-                .0)
+            Ok(compat_wifi_credentials_get_inner(state, query).await?.0)
         }
         "compat.wifi.post" => {
             let (query, body) = compat_query_and_body(params)?;
@@ -1068,6 +1071,7 @@ impl AppState {
         let state = Self {
             inner: Arc::new(Mutex::new(DevdState::default())),
             serial: Arc::new(Mutex::new(SerialOwnerRegistry::default())),
+            lan_scan_semaphore: Arc::new(Semaphore::new(LAN_SCAN_MAX_CONCURRENCY)),
             events,
             repo_root,
             #[cfg(test)]
@@ -1085,6 +1089,7 @@ fn router(state: AppState, web_root: Option<PathBuf>, allow_dev_cors: bool) -> R
         .route("/api/v1/ping", get(health))
         .route("/api/v1/devices", get(list_devices))
         .route("/api/v1/devices/scan", post(scan_devices))
+        .route("/api/v1/lan/scan", post(scan_lan_devices))
         .route("/api/v1/devices/{id}/bind", post(bind_device))
         .route("/api/v1/devices/{id}/connect", post(connect_device))
         .route("/api/v1/devices/{id}/disconnect", post(disconnect_device))
@@ -1154,12 +1159,18 @@ fn router(state: AppState, web_root: Option<PathBuf>, allow_dev_cors: bool) -> R
         router = router.layer(
             CorsLayer::new()
                 .allow_origin(AllowOrigin::predicate(|origin, _request_parts| {
-                    is_loopback_dev_origin(origin)
+                    is_allowed_browser_origin(origin, true)
                 }))
                 .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-                .allow_headers(tower_http::cors::Any),
+                .allow_headers(tower_http::cors::Any)
+                .allow_private_network(true),
         );
     }
+
+    router = router.layer(middleware::from_fn_with_state(
+        allow_dev_cors,
+        reject_disallowed_browser_origin,
+    ));
 
     if let Some(web_root) = web_root {
         router = router.fallback_service(ServeDir::new(web_root));
@@ -1180,12 +1191,45 @@ fn is_loopback_dev_origin(origin: &HeaderValue) -> bool {
         .any(valid_port)
 }
 
+fn is_allowed_browser_origin(origin: &HeaderValue, allow_dev_cors: bool) -> bool {
+    is_loopback_dev_origin(origin)
+        || (allow_dev_cors && origin.to_str().ok() == Some(LOADLYNX_WEB_ORIGIN))
+}
+
+async fn reject_disallowed_browser_origin(
+    State(allow_dev_cors): State<bool>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request
+        .headers()
+        .get(header::ORIGIN)
+        .is_some_and(|origin| !is_allowed_browser_origin(origin, allow_dev_cors))
+    {
+        return HttpError::forbidden("forbidden_origin", "browser origin is not allowed")
+            .into_response();
+    }
+    next.run(request).await
+}
+
+fn is_wifi_credentials_origin_allowed(origin: Option<&HeaderValue>) -> bool {
+    match origin {
+        Some(origin) => is_loopback_dev_origin(origin),
+        None => true,
+    }
+}
+
 fn valid_port(port: &str) -> bool {
     port.parse::<u16>().is_ok()
 }
 
 async fn health() -> Json<Value> {
-    Json(json!({"ok": true, "service": "loadlynx-devd"}))
+    Json(json!({
+        "ok": true,
+        "service": "loadlynx-devd",
+        "version": HOST_TOOLS_VERSION,
+        "capabilities": ["lan_scan"]
+    }))
 }
 
 async fn list_devices(State(state): State<AppState>) -> Json<Value> {
@@ -1262,6 +1306,178 @@ async fn scan_devices(State(state): State<AppState>) -> Result<Json<Value>, Http
         json!({"count": devices.len()}),
     );
     Ok(Json(json!({"devices": devices})))
+}
+
+const LAN_SCAN_PER_HOST_TIMEOUT_MS: u64 = 400;
+const LAN_SCAN_MAX_CONCURRENCY: usize = 24;
+
+fn is_private_lan_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+fn lan_subnet_base(ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Ipv4Addr> {
+    if ip.is_loopback() || !is_private_lan_ipv4(ip) {
+        return None;
+    }
+    let prefix = u32::from(netmask).leading_ones();
+    if prefix == 0 || prefix > 24 {
+        return None;
+    }
+    let [a, b, c, _] = ip.octets();
+    Some(Ipv4Addr::new(a, b, c, 0))
+}
+
+fn local_lan_subnet_bases() -> Result<Vec<Ipv4Addr>, HttpError> {
+    let interfaces = if_addrs::get_if_addrs().map_err(|error| {
+        HttpError::retryable(
+            "lan_scan_unavailable",
+            format!("failed to enumerate local network interfaces: {error}"),
+        )
+    })?;
+    Ok(collect_lan_subnet_bases(interfaces.into_iter().filter_map(
+        |iface| match iface.addr {
+            if_addrs::IfAddr::V4(v4) => Some((v4.ip, v4.netmask)),
+            _ => None,
+        },
+    )))
+}
+
+fn collect_lan_subnet_bases(
+    interfaces: impl IntoIterator<Item = (Ipv4Addr, Ipv4Addr)>,
+) -> Vec<Ipv4Addr> {
+    let mut bases = Vec::new();
+    for (ip, netmask) in interfaces {
+        if let Some(base) = lan_subnet_base(ip, netmask)
+            && !bases.contains(&base)
+        {
+            bases.push(base);
+        }
+    }
+    bases
+}
+
+fn lan_scan_subnets_or_error(bases: &[Ipv4Addr]) -> Result<Vec<String>, HttpError> {
+    if bases.is_empty() {
+        return Err(HttpError::bad_request(
+            "lan_scan_no_subnet",
+            "no scannable private IPv4 subnet found on this machine (requires 10/172.16-31/192.168 with prefix <= /24)",
+        ));
+    }
+    Ok(bases.iter().map(|base| format!("{base}/24")).collect())
+}
+
+fn is_loadlynx_identity(value: &Value) -> bool {
+    let Some(device_id) = value.get("device_id").and_then(Value::as_str) else {
+        return false;
+    };
+    if device_id.is_empty() {
+        return false;
+    }
+    let version_fields_ok = ["digital_fw_version", "analog_fw_version"]
+        .iter()
+        .all(|key| value.get(*key).is_some_and(Value::is_string))
+        && value.get("protocol_version").is_some_and(Value::is_number)
+        && value.get("uptime_ms").is_some_and(Value::is_number);
+    let network_ok = value.get("network").is_some_and(|network| {
+        ["ip", "mac", "hostname"]
+            .iter()
+            .all(|key| network.get(*key).is_some_and(Value::is_string))
+    });
+    let api_version_ok = value
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.get("api_version"))
+        .and_then(Value::as_str)
+        .is_some_and(|api_version| !api_version.is_empty());
+    version_fields_ok && network_ok && api_version_ok
+}
+
+fn sort_lan_scan_devices(devices: &mut [Value]) {
+    devices.sort_by_key(|device| {
+        device
+            .get("ip")
+            .and_then(Value::as_str)
+            .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
+    });
+}
+
+fn lan_scan_device_hostname(identity: &Value) -> Option<String> {
+    identity
+        .get("hostname")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            identity
+                .get("network")
+                .and_then(|network| network.get("hostname"))
+                .and_then(Value::as_str)
+        })
+        .map(ToOwned::to_owned)
+}
+
+fn lan_scan_client_with_timeout(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
+fn lan_scan_client() -> Result<reqwest::Client, reqwest::Error> {
+    lan_scan_client_with_timeout(Duration::from_millis(LAN_SCAN_PER_HOST_TIMEOUT_MS))
+}
+
+async fn probe_lan_device(client: &reqwest::Client, base_url: &str) -> Option<Value> {
+    let response = client
+        .get(format!("{base_url}/api/v1/identity"))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let identity: Value = response.json().await.ok()?;
+    is_loadlynx_identity(&identity).then_some(identity)
+}
+
+async fn scan_lan_devices(State(state): State<AppState>) -> Result<Json<Value>, HttpError> {
+    let bases = local_lan_subnet_bases()?;
+    let subnets = lan_scan_subnets_or_error(&bases)?;
+    let client = lan_scan_client().map_err(|error| {
+        HttpError::retryable(
+            "lan_scan_client_unavailable",
+            format!("failed to build LAN scan client: {error}"),
+        )
+    })?;
+    let semaphore = state.lan_scan_semaphore.clone();
+    let mut tasks = JoinSet::new();
+    for base in bases {
+        let [a, b, c, _] = base.octets();
+        for host in 1u8..=254 {
+            let ip = Ipv4Addr::new(a, b, c, host);
+            let client = client.clone();
+            let semaphore = semaphore.clone();
+            tasks.spawn(async move {
+                let _permit = semaphore.acquire_owned().await.ok()?;
+                let base_url = format!("http://{ip}");
+                let identity = probe_lan_device(&client, &base_url).await?;
+                let hostname = lan_scan_device_hostname(&identity);
+                Some(json!({
+                    "ip": ip.to_string(),
+                    "base_url": base_url,
+                    "hostname": hostname,
+                    "identity": identity,
+                }))
+            });
+        }
+    }
+    let mut devices = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        if let Ok(Some(device)) = result {
+            devices.push(device);
+        }
+    }
+    sort_lan_scan_devices(&mut devices);
+    Ok(Json(json!({"subnets": subnets, "devices": devices})))
 }
 
 async fn bind_device(
@@ -2604,7 +2820,21 @@ async fn compat_wifi_get(
 
 async fn compat_wifi_credentials_get(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<CompatQuery>,
+) -> Result<Json<Value>, HttpError> {
+    if !is_wifi_credentials_origin_allowed(headers.get(header::ORIGIN)) {
+        return Err(HttpError::forbidden(
+            "forbidden_origin",
+            "WiFi credential reads require a local browser origin or non-browser client",
+        ));
+    }
+    compat_wifi_credentials_get_inner(state, query).await
+}
+
+async fn compat_wifi_credentials_get_inner(
+    state: AppState,
+    query: CompatQuery,
 ) -> Result<Json<Value>, HttpError> {
     let (_, data) = compat_usb_json_request(
         &state,
@@ -5879,6 +6109,10 @@ impl HttpError {
     fn not_found(code: &str, message: impl Into<String>) -> Self {
         Self(error(code, message, false, None), StatusCode::NOT_FOUND)
     }
+
+    fn forbidden(code: &str, message: impl Into<String>) -> Self {
+        Self(error(code, message, false, None), StatusCode::FORBIDDEN)
+    }
 }
 
 fn error(
@@ -5905,7 +6139,9 @@ impl IntoResponse for HttpError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
     use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
+    use tower::ServiceExt;
 
     fn test_artifact(artifact_id: &str, target: TargetKind) -> FirmwareArtifact {
         FirmwareArtifact {
@@ -6102,6 +6338,354 @@ mod tests {
         assert!(!is_loopback_dev_origin(&HeaderValue::from_static(
             "http://example.com:47821"
         )));
+    }
+
+    #[test]
+    fn browser_bridge_allows_loopback_and_hosted_web_origins() {
+        assert!(is_allowed_browser_origin(
+            &HeaderValue::from_static("http://127.0.0.1:22848"),
+            false
+        ));
+        assert!(is_allowed_browser_origin(
+            &HeaderValue::from_static(LOADLYNX_WEB_ORIGIN),
+            true
+        ));
+        assert!(!is_allowed_browser_origin(
+            &HeaderValue::from_static(LOADLYNX_WEB_ORIGIN),
+            false
+        ));
+        assert!(!is_allowed_browser_origin(
+            &HeaderValue::from_static("https://example.com"),
+            true
+        ));
+        assert!(!is_allowed_browser_origin(
+            &HeaderValue::from_static("http://192.168.31.10:22848"),
+            true
+        ));
+    }
+
+    #[tokio::test]
+    async fn browser_bridge_rejects_hosted_origin_without_allow_dev_cors() {
+        let app = router(AppState::new(PathBuf::from(".")), None, false);
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/ping")
+            .header(header::ORIGIN, LOADLYNX_WEB_ORIGIN)
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn browser_bridge_cors_allows_private_network_preflight() {
+        let app = router(AppState::new(PathBuf::from(".")), None, true);
+        let request = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/api/v1/lan/scan")
+            .header(header::ORIGIN, LOADLYNX_WEB_ORIGIN)
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "content-type")
+            .header("access-control-request-private-network", "true")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|value| value.to_str().ok()),
+            Some(LOADLYNX_WEB_ORIGIN)
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-private-network")
+                .and_then(|value| value.to_str().ok()),
+            Some("true")
+        );
+    }
+
+    #[tokio::test]
+    async fn lan_scan_probe_does_not_follow_redirects() {
+        let identity_hits = Arc::new(AtomicUsize::new(0));
+        let redirect_hits = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route("/api/v1/identity", {
+                let hits = identity_hits.clone();
+                get(move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::FOUND, [(header::LOCATION, "/redirect-target")])
+                    }
+                })
+            })
+            .route("/redirect-target", {
+                let hits = redirect_hits.clone();
+                get(move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        Json(required_identity_fixture())
+                    }
+                })
+            });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = lan_scan_client_with_timeout(Duration::from_secs(5)).unwrap();
+        let result = probe_lan_device(&client, &format!("http://{addr}")).await;
+        server.abort();
+
+        assert!(result.is_none());
+        assert_eq!(identity_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(redirect_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn health_advertises_lan_scan_capability() {
+        let payload = health().await.0;
+        assert_eq!(payload["service"], "loadlynx-devd");
+        assert_eq!(payload["capabilities"], json!(["lan_scan"]));
+        assert!(
+            payload["version"]
+                .as_str()
+                .is_some_and(|version| !version.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn wifi_credentials_handler_rejects_hosted_browser_origin() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static(LOADLYNX_WEB_ORIGIN),
+        );
+        let result = compat_wifi_credentials_get(
+            State(AppState::new(PathBuf::from("."))),
+            headers,
+            Query(CompatQuery {
+                device_id: None,
+                lease_id: None,
+                fresh: false,
+                cache: false,
+            }),
+        )
+        .await;
+
+        let error = result.expect_err("hosted origin must be rejected");
+        assert_eq!(error.1, StatusCode::FORBIDDEN);
+        assert_eq!(error.0.code, "forbidden_origin");
+    }
+
+    #[tokio::test]
+    async fn browser_bridge_rejects_untrusted_browser_origin() {
+        let app = router(AppState::new(PathBuf::from(".")), None, true);
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/lan/scan")
+            .header(header::ORIGIN, "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn private_lan_ipv4_matches_rfc1918_boundaries() {
+        assert!(is_private_lan_ipv4(Ipv4Addr::new(10, 0, 0, 1)));
+        assert!(!is_private_lan_ipv4(Ipv4Addr::new(172, 15, 255, 255)));
+        assert!(is_private_lan_ipv4(Ipv4Addr::new(172, 16, 0, 1)));
+        assert!(is_private_lan_ipv4(Ipv4Addr::new(172, 31, 255, 254)));
+        assert!(!is_private_lan_ipv4(Ipv4Addr::new(172, 32, 0, 1)));
+        assert!(is_private_lan_ipv4(Ipv4Addr::new(192, 168, 0, 1)));
+        assert!(!is_private_lan_ipv4(Ipv4Addr::new(192, 169, 0, 1)));
+        assert!(!is_private_lan_ipv4(Ipv4Addr::new(169, 254, 1, 1)));
+    }
+
+    #[test]
+    fn lan_subnet_base_skips_narrow_or_non_private_interfaces() {
+        let slash_24 = Ipv4Addr::new(255, 255, 255, 0);
+        let slash_25 = Ipv4Addr::new(255, 255, 255, 128);
+        let slash_32 = Ipv4Addr::new(255, 255, 255, 255);
+        let slash_16 = Ipv4Addr::new(255, 255, 0, 0);
+
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(192, 168, 31, 6), slash_24),
+            Some(Ipv4Addr::new(192, 168, 31, 0))
+        );
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(10, 1, 2, 3), slash_16),
+            Some(Ipv4Addr::new(10, 1, 2, 0))
+        );
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(192, 168, 31, 6), slash_25),
+            None
+        );
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(192, 168, 31, 6), slash_32),
+            None
+        );
+        assert_eq!(
+            lan_subnet_base(Ipv4Addr::new(172, 32, 0, 1), slash_24),
+            None
+        );
+        assert_eq!(lan_subnet_base(Ipv4Addr::new(127, 0, 0, 1), slash_24), None);
+        assert_eq!(lan_subnet_base(Ipv4Addr::new(8, 8, 8, 8), slash_24), None);
+    }
+
+    #[test]
+    fn collect_lan_subnet_bases_filters_and_dedupes_interfaces() {
+        let slash_24 = Ipv4Addr::new(255, 255, 255, 0);
+        let slash_25 = Ipv4Addr::new(255, 255, 255, 128);
+        let interfaces = vec![
+            (Ipv4Addr::new(192, 168, 31, 6), slash_24),
+            (Ipv4Addr::new(192, 168, 31, 7), slash_24),
+            (Ipv4Addr::new(10, 1, 2, 3), slash_24),
+            (Ipv4Addr::new(192, 168, 32, 6), slash_25),
+            (Ipv4Addr::new(127, 0, 0, 1), slash_24),
+            (Ipv4Addr::new(8, 8, 8, 8), slash_24),
+        ];
+
+        assert_eq!(
+            collect_lan_subnet_bases(interfaces),
+            vec![Ipv4Addr::new(192, 168, 31, 0), Ipv4Addr::new(10, 1, 2, 0)]
+        );
+        assert!(collect_lan_subnet_bases(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn lan_scan_no_subnet_error_has_stable_code() {
+        let error = lan_scan_subnets_or_error(&[]).expect_err("empty interfaces must fail");
+        assert_eq!(error.0.code, "lan_scan_no_subnet");
+        assert_eq!(
+            lan_scan_subnets_or_error(&[Ipv4Addr::new(192, 168, 31, 0)]).unwrap(),
+            vec!["192.168.31.0/24"]
+        );
+    }
+
+    fn required_identity_fixture() -> Value {
+        json!({
+            "device_id": "loadlynx-a1b2c3",
+            "hostname": "loadlynx-a1b2c3.local",
+            "short_id": "a1b2c3",
+            "digital_fw_version": "digital 0.1.0",
+            "analog_fw_version": "analog 0.1.0",
+            "protocol_version": 1,
+            "uptime_ms": 1234,
+            "network": {
+                "ip": "192.168.1.23",
+                "mac": "aa:bb:cc:dd:ee:ff",
+                "hostname": "loadlynx-a1b2c3.local"
+            },
+            "capabilities": {"api_version": "2.0.0"}
+        })
+    }
+
+    #[test]
+    fn is_loadlynx_identity_requires_required_identity_shape() {
+        assert!(is_loadlynx_identity(&required_identity_fixture()));
+
+        let mut partial = json!({
+            "device_id": "loadlynx-a1b2c3",
+            "capabilities": {"api_version": "2.0.0"}
+        });
+        assert!(!is_loadlynx_identity(&partial));
+
+        partial = required_identity_fixture();
+        partial["network"] = json!({"ip": "192.168.1.23", "mac": "aa:bb:cc:dd:ee:ff"});
+        assert!(!is_loadlynx_identity(&partial));
+
+        partial = required_identity_fixture();
+        partial["capabilities"] = json!({"api_version": ""});
+        assert!(!is_loadlynx_identity(&partial));
+
+        partial = required_identity_fixture();
+        partial["protocol_version"] = json!("1");
+        assert!(!is_loadlynx_identity(&partial));
+    }
+
+    #[test]
+    fn lan_scan_device_hostname_prefers_top_level_then_network() {
+        let identity = required_identity_fixture();
+        assert_eq!(
+            lan_scan_device_hostname(&identity).as_deref(),
+            Some("loadlynx-a1b2c3.local")
+        );
+
+        let mut fallback = required_identity_fixture();
+        fallback.as_object_mut().unwrap().remove("hostname");
+        assert_eq!(
+            lan_scan_device_hostname(&fallback).as_deref(),
+            Some("loadlynx-a1b2c3.local")
+        );
+    }
+
+    #[tokio::test]
+    async fn lan_scan_probe_accepts_valid_identity() {
+        let app = Router::new().route(
+            "/api/v1/identity",
+            get(|| async { Json(required_identity_fixture()) }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = lan_scan_client_with_timeout(Duration::from_secs(5)).unwrap();
+        let result = probe_lan_device(&client, &format!("http://{addr}")).await;
+        server.abort();
+
+        let identity = result.expect("valid LoadLynx identity must be accepted");
+        assert_eq!(identity["device_id"], "loadlynx-a1b2c3");
+        assert_eq!(
+            lan_scan_device_hostname(&identity).as_deref(),
+            Some("loadlynx-a1b2c3.local")
+        );
+    }
+
+    #[test]
+    fn wifi_credentials_origin_guard_requires_loopback_or_non_browser() {
+        assert!(is_wifi_credentials_origin_allowed(None));
+        assert!(is_wifi_credentials_origin_allowed(Some(
+            &HeaderValue::from_static("http://127.0.0.1:22848")
+        )));
+        assert!(!is_wifi_credentials_origin_allowed(Some(
+            &HeaderValue::from_static(LOADLYNX_WEB_ORIGIN)
+        )));
+        assert!(!is_wifi_credentials_origin_allowed(Some(
+            &HeaderValue::from_static("https://example.com")
+        )));
+        assert!(!is_wifi_credentials_origin_allowed(Some(
+            &HeaderValue::from_static("http://192.168.31.10:22848")
+        )));
+    }
+
+    #[test]
+    fn lan_scan_devices_sort_by_numeric_ipv4() {
+        let mut devices = vec![
+            json!({"ip": "192.168.31.10"}),
+            json!({"ip": "192.168.31.2"}),
+            json!({"ip": "192.168.31.100"}),
+        ];
+        sort_lan_scan_devices(&mut devices);
+        let ips = devices
+            .iter()
+            .map(|device| device["ip"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ips, vec!["192.168.31.2", "192.168.31.10", "192.168.31.100"]);
     }
 
     #[test]

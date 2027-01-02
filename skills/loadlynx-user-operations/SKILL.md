@@ -34,6 +34,7 @@ loadlynx -v
 
 - The current stable CLI surface should expose top-level commands such as `devices`, `device`, `status`, `status-stream`, `cc`, `cv`, `cp`, `pd`, `wifi`, `control`, `preset`, and `flash`.
 - `loadlynx-devd --help` must expose both `serve` and `bridge-http`.
+- Before using the hosted page through the bridge, verify the installed host-tools release supports hosted-origin trust: `loadlynx-devd bridge-http --help` must describe `--allow-dev-cors` as allowing the hosted LoadLynx Web origin. Older releases accept `--allow-dev-cors` but trust loopback origins only; if the help text does not mention the hosted origin, stop and require upgrading host tools before using the hosted page.
 - If the requested workflow depends on a command that is absent, stop and report that the installed release does not support it. Do not invent commands, fall back to Web UI, or switch to source/developer instructions.
 
 ## Install Released Host Tools
@@ -79,10 +80,11 @@ loadlynx-devd serve
 - `loadlynx-devd bridge-http` is only for browser/Web/debug paths and must bind loopback only:
 
 ```bash
-loadlynx-devd bridge-http --bind 127.0.0.1:30180
+loadlynx-devd bridge-http --bind 127.0.0.1:30180 --allow-dev-cors
 ```
 
 - Keep the bridge running while the browser uses it. Do not expose it on non-loopback interfaces.
+- With a host-tools release that passes the hosted-origin preflight check above, `--allow-dev-cors` trusts the hosted LoadLynx Web origin in addition to loopback origins. Only start the bridge while using the trusted hosted page; it exposes local USB control, flash, reset, and serial endpoints. `GET /api/v1/wifi/credentials` still requires a loopback browser origin.
 - Do not edit project-local caches or developer selector files by hand.
 
 ## CLI Device Memory

@@ -45,7 +45,7 @@ LoadLynx 的控制面、Web、PWA 与模拟板固件分别由多个 topic-level 
 
 - WiFi `set|clear` 以及 restore 中的 WiFi 写入必须经 USB/devd 独立控制路径；LAN HTTP 和任何 insecure override 必须 fail closed。
 - Calibration mode 的设备写入必须由单一 coordinator 所有，route、layout 与 action 不得绕过协调入口直接竞争写入。
-- LAN 扫描只能从浏览器当前网络事实派生当前 `/24`；不得接受任意用户输入作为跨网段扫描 seed。
+- LAN 扫描只能从本机 `loadlynx-devd` 枚举的私网 IPv4 接口派生当前 `/24`；不得接受任意用户输入作为跨网段扫描 seed。
 - Storybook 加载应用模块时不得由应用代码读写 `localStorage` 或触发真实网络副作用。
 - 模拟板只有在 object position 对应当前 live capability、PDO/APDO 类型和目标范围均有效时才 ACK；无效请求必须 NACK，不得 ACK 后静默回退 Safe5V。
 - `skipWaiting` 与 `clientsClaim` 只能用于明确的 migration worker 路径；operator refresh action 在没有 waiting worker 时也必须完成实际刷新。
@@ -72,7 +72,7 @@ LoadLynx 的控制面、Web、PWA 与模拟板固件分别由多个 topic-level 
 
 ### Edge cases / errors
 
-- 缺少 USB/devd、live capabilities、浏览器当前网段或 waiting worker 时必须得到确定且可测试的拒绝/降级行为，不能静默成功。
+- 缺少 USB/devd、live capabilities、可由 `loadlynx-devd` 枚举的私网网段或 waiting worker 时必须得到确定且可测试的拒绝/降级行为，不能静默成功。
 - Storybook 与 mock 环境不得通过测试 shim 掩盖生产模块初始化时的真实副作用。
 
 ## 接口契约（Interfaces & Contracts）
@@ -87,9 +87,9 @@ None。本规格聚合既有契约；接口所有权仍属于下列 References �
 - Given calibration 页面发生 mount、切换设备、切换 tab 或离开 route
   When 需要改变 calibration mode
   Then 所有写入均由同一 coordinator 发出。
-- Given 用户提供任意 IPv4 地址
-  When 触发 LAN scan
-  Then 扫描范围不会因此脱离浏览器当前 `/24`。
+- Given 用户触发 LAN scan
+  When Web 请求本机 `loadlynx-devd` 的 `POST /api/v1/lan/scan`
+  Then 扫描范围只来自本机 `loadlynx-devd` 枚举的私网 `/24`，Web 不接受用户输入作为 seed。
 - Given UART 请求引用缺失或类型不匹配的 live PDO/APDO
   When 模拟板处理请求
   Then 返回 NACK，且不会以 Safe5V fallback 返回成功 ACK。
@@ -113,7 +113,7 @@ None。本规格聚合既有契约；接口所有权仍属于下列 References �
 ### Testing
 
 - Rust host/unit tests 覆盖 CLI/devd transport 与 PD request validation。
-- Web unit/integration tests 覆盖 coordinator、scan derivation、i18n initialization 与 PWA lifecycle。
+- Web unit/integration tests 覆盖 coordinator、devd LAN scan 状态与 i18n initialization 与 PWA lifecycle。
 - Storybook interaction tests 覆盖受影响的稳定 UI states。
 
 ### UI / Storybook

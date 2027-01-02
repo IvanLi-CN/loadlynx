@@ -2,7 +2,7 @@
 
 ## 背景与目标
 
-数字板（ESP32-S3）当前使用 `esp-hal` + `esp-wifi` + `embassy-net` 提供 HTTP API（端口 80），Web 前端通过 `baseUrl` 与每台设备通信，并已经为 CORS 与 Private Network Access 配置了必要的响应头，允许远端托管的 Web 前端访问局域网中的设备。
+数字板（ESP32-S3）当前使用 `esp-hal` + `esp-wifi` + `embassy-net` 提供 HTTP API（端口 80），Web 前端通过 `baseUrl` 与每台设备通信，并已经为 CORS 与旧版 Private Network Access 预检配置了必要的响应头；Local Network Access 采用浏览器权限模型，由 Web 侧的地址空间声明与用户授权处理，不通过自定义预检头协商。
 
 现状问题是：用户需要手动输入设备 IP 地址，既不友好又容易出错。硬件侧已经具备本地显示屏，可以在设备上显示名称与网络信息。本设计希望利用 mDNS/.local 主机名和有限范围的局域网扫描，改善设备发现体验，同时保持实现简单、行为可预测。
 
@@ -36,7 +36,7 @@
 - 不实现实际 mDNS 协议代码或引入具体 crate，仅选定优先方案（自实现 vs 第三方库）；
 - 不引入外部 MCU daemon，不改动硬件电路或 bootloader；
 - 不解决跨网段、跨 VLAN 的集中发现问题，该类需求应通过单独的 discovery 服务或本地 helper 处理；
-- 不为扫描行为增加新的后端服务端点，扫描逻辑限定在浏览器执行。
+- 不新增独立发现服务；LAN 扫描由本机 `loadlynx-devd` 的 `POST /api/v1/lan/scan` 执行。
 
 ## 关键用例与流程
 
@@ -60,18 +60,19 @@
 ### 用例 2：点击扫描当前子网
 
 1. 用户打开 Web 前端的“添加真实设备”对话框，点击“扫描当前网络”按钮。
-2. 前端推断浏览器当前所处的本地 IP 与子网掩码（优先简单场景）：
-   - 例如浏览器本机地址为 `192.168.1.50`，则默认扫描 `192.168.1.0/24`；
-   - 不支持在 UI 中随意输入任意网段，避免被用作端口扫描工具。
+2. LAN 扫描由本机 `loadlynx-devd` 执行：
+   - 浏览器无法枚举本机网卡和子网，因此不在 Web 侧要求用户输入种子 IP；
+   - `loadlynx-devd` 枚举本机非回环私网 IPv4 接口，对每个接口所在 /24 并发探测 `GET http://<IP>/api/v1/identity`；
+   - Web 只调用本机 devd 的 `POST /api/v1/lan/scan` 并展示结果；未运行 devd 时给出明确启动提示。
 3. 前端弹出说明提示：
    - 将在当前子网内通过 HTTP 请求尝试发现 LoadLynx 设备；
    - 扫描需要数秒时间，在部分企业或受管网络中可能被限制或拦截；
    - 此操作仅在用户主动点击时执行，不在后台自动反复扫描。
-4. 前端按以下策略对候选 IP 发起 `GET http://<IP>/api/v1/identity` 请求：
+4. `loadlynx-devd` 按以下策略对候选 IP 发起 `GET http://<IP>/api/v1/identity` 请求：
    - 同时进行的请求数限制在 16–32 个连接；
    - 单个 IP 超时时间约 300–500 ms；
    - 对网络错误或超时直接忽略，不重试；
-   - 收到 200 响应后，解析 JSON，只有在识别字段匹配预期（例如包含 `device_id` 且有固定前缀，`fw_identity` 符合 LoadLynx 版本格式）时，才视为有效设备。
+   - 收到 200 响应后，按 Web `Identity` 契约校验必填字段（`device_id`、固件/协议/uptime 字段、`network.{ip,mac,hostname}`、`capabilities.api_version`），全部匹配才视为有效设备。
 5. 扫描完成后，前端展示发现的候选设备列表，包括：IP 地址、（如有）`identity.hostname`、固件版本等；
 6. 用户勾选要添加的设备，点击“添加到列表”，前端按 `identity.device_id` 合并保存；若已有同一硬件的 USB/devd 或 Web Serial 记录，则只为该设备补充 WiFi/LAN transport，不新增第二台设备；
 7. 后续 Web 前端仍通过已有的 API 与设备交互，不依赖扫描结果持续更新。
@@ -155,36 +156,31 @@ pub async fn mdns_task(
 
 ### Web 前端侧
 
-#### 扩展设备 hooks
+#### LAN 扫描客户端
 
-在 `web/src/devices/hooks.ts` 中，除现有获取设备列表、添加设备的 hooks 外，增加：
+Web 前端通过本机 devd 的 `POST /api/v1/lan/scan` 触发扫描，并消费 `{ subnets, devices }` 结果：
 
-- `useScanSubnetMutation()`（命名示例）：
-  - 输入：可选参数 `scanOptions`，例如是否允许扩展子网范围；
-  - 行为：根据当前上下文推断子网，对 IP 列表进行有限扫描，返回候选设备数组；
-  - 输出：
-    - `devices: DiscoveredDevice[]`，包含 IP、hostname（如从 `/identity` 获取）、固件版本等；
-    - `isScanning: boolean`、`progress: number` 等状态；
-    - 错误信息（例如扫描被浏览器或网络策略禁止）。
+- 前端负责管理扫描请求状态与展示结果，不在浏览器侧枚举网卡或推导网段；
+- 扫描失败时区分浏览器网络失败与 devd 返回的 `lan_scan_no_subnet`、`lan_scan_unavailable`、`lan_scan_client_unavailable` 等情况。
 
 #### 更新设备管理界面
 
-在 `web/src/routes/devices.tsx` 中：
+在设备管理界面中：
 
 - 在“添加真实设备”的对话框中：
   - 增加输入示例文案：
     - “推荐使用设备屏幕显示的 `.local` 名称，例如 `http://loadlynx-a1b2c3.local`；若无效则改用 IP 地址”；
   - 增加“扫描当前网络”按钮：
-    - 点击后调用 `useScanSubnetMutation`，并展示进度与提示说明；
+    - 点击后由本机 devd 执行扫描；
     - 扫描完成后，在对话框下方展示候选设备列表；
-    - 用户勾选后批量添加，将 IP 作为 `baseUrl` 存储。
+    - 用户点击添加，将 IP 作为 `baseUrl` 存储。
 
 #### Web → 设备接口约束
 
 - 发现与验证统一通过已有的 HTTP API：
   - `GET /api/v1/identity`
-- 不新增专用 discovery API 或中间层服务；
-- 利用响应中的既有字段（例如 `device_id`、固件版本字符串）作为 LoadLynx 设备的判别依据，必要时可以在实现阶段为 identity JSON 增加一个简单的 magic 字段或固定前缀，以降低误识别风险。
+- LAN 扫描使用本机 devd 的 `POST /api/v1/lan/scan`，不新增独立发现服务；
+- 利用响应中的既有字段（`device_id`、固件版本、`network`、`capabilities.api_version`）作为 LoadLynx 设备的判别依据，按上述必填字段子集严格校验，避免误识别。
 
 ## 兼容性与迁移
 
@@ -210,11 +206,16 @@ pub async fn mdns_task(
 ### 网络环境
 
 - 局域网扫描仅针对简单拓扑（家庭/实验室）设计：
-  - 默认只扫描浏览器当前所处地址的 /24 网段；
+  - 只扫描本机 `loadlynx-devd` 枚举到的非回环私网 IPv4 接口所在 /24 网段（接口前缀不窄于 /24）；
   - 不支持选择多个网段或跨 VLAN 扫描；
   - 只在用户显式操作时执行，避免后台持续流量。
 - 在受管网络或复杂企业环境下，上述扫描可能被防火墙或 IDS 限制：
   - 前端应在提示中说明扫描可能失败，并明确这不影响手工添加 IP / `.local` 的主流程。
+- 远端托管的 HTTPS 页面访问 HTTP LAN 设备时：
+  - 浏览器会要求 Local Network Access 授权；访问本机 devd bridge 同样遵循该授权；
+  - 发往私网/回环地址的 fetch 请求必须声明 `targetAddressSpace: 'local'` 或 `'loopback'`，以获得 Mixed Content 豁免并通过地址空间校验；
+  - 浏览器原生 `EventSource` 无法声明 `targetAddressSpace`，因此托管 HTTPS 页面上的状态 SSE 可能无法建立，调用方必须保留轮询降级路径；
+  - 真正的网段枚举与探测在 devd 原生进程内完成，不依赖浏览器读取本机 IP。
 
 ## 风险与注意事项
 
@@ -256,7 +257,7 @@ pub async fn mdns_task(
   - 如实现成本可控，则同时发布 `_loadlynx._tcp.local` 的 DNS-SD 服务，为未来基于 DNS-SD 的 discovery 打好基础。
 
 - 局域网扫描：
-  - 限定在浏览器当前 /24 网段，用户显式点击触发；
+  - 限定在本机 devd 枚举的私网 /24 网段，用户显式点击触发；
   - 使用 `/api/v1/identity` 作为唯一识别入口，严格检查返回结构以避免误判；
   - 在 UI 中增加清晰提示，特别提醒在企业网络中的使用限制。
 

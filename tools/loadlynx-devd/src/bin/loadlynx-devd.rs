@@ -27,7 +27,10 @@ enum Command {
         bind: SocketAddr,
         #[arg(long)]
         web_root: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Allow loopback dev origins and the hosted LoadLynx Web origin"
+        )]
         allow_dev_cors: bool,
     },
 }

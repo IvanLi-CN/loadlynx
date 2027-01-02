@@ -724,6 +724,23 @@ async fn request_devd_value(
 #[derive(Debug)]
 struct DevdIpcOperationError(loadlynx_devd::ApiError);
 
+fn devd_operation_error_json(error: &(dyn std::error::Error + Send + Sync + 'static)) -> Value {
+    if let Some(ipc_error) = error.downcast_ref::<DevdIpcOperationError>() {
+        return json!({
+            "code": ipc_error.0.code.clone(),
+            "message": ipc_error.0.message.clone(),
+            "retryable": ipc_error.0.retryable,
+            "details": ipc_error.0.details.clone(),
+        });
+    }
+    json!({
+        "code": "devd_ipc_error",
+        "message": error.to_string(),
+        "retryable": false,
+        "details": Value::Null,
+    })
+}
+
 impl std::fmt::Display for DevdIpcOperationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let encoded =
@@ -758,6 +775,7 @@ fn ipc_request_for_devd_call(
         ("GET", ["health"]) | ("GET", ["api", "v1", "ping"]) => "health",
         ("GET", ["api", "v1", "devices"]) => "devices.list",
         ("POST", ["api", "v1", "devices", "scan"]) => "devices.scan",
+        ("POST", ["api", "v1", "lan", "scan"]) => "lan.scan",
         ("POST", ["api", "v1", "devices", id, "artifact"]) => {
             params.insert("device_id".to_string(), json!(id));
             merge_body_object(&mut params, body)?;
@@ -980,10 +998,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 }
             }
             Command::Discover { mdns, lan_scan } => {
-                let scan =
+                let devices =
                     request_devd_value(&devd, reqwest::Method::POST, "/api/v1/devices/scan", None)
                         .await?;
-                json!({"mdns_requested": mdns, "lan_scan_requested": lan_scan, "devd": scan})
+                let mut lan = None;
+                let mut lan_error = None;
+                if lan_scan {
+                    match request_devd_value(
+                        &devd,
+                        reqwest::Method::POST,
+                        "/api/v1/lan/scan",
+                        None,
+                    )
+                    .await
+                    {
+                        Ok(value) => lan = Some(value),
+                        Err(error) => {
+                            lan_error = Some(devd_operation_error_json(&*error));
+                        }
+                    }
+                }
+                json!({
+                    "mdns_requested": mdns,
+                    "lan_scan_requested": lan_scan,
+                    "devd": devices,
+                    "lan": lan,
+                    "lan_error": lan_error
+                })
             }
             Command::Status { url, device } => {
                 ensure_one_status_selector(url.as_ref(), device.as_ref())?;
@@ -2818,6 +2859,33 @@ mod tests {
             request.params.get("lease_id").and_then(Value::as_str),
             Some("lease-1")
         );
+    }
+
+    #[test]
+    fn ipc_request_for_devd_call_maps_lan_scan_to_native_operation() {
+        let request = ipc_request_for_devd_call(reqwest::Method::POST, "/api/v1/lan/scan", None)
+            .expect("lan scan IPC request");
+
+        assert_eq!(request.op, "lan.scan");
+    }
+
+    #[test]
+    fn devd_operation_error_json_preserves_ipc_error_code() {
+        let error = DevdIpcOperationError(loadlynx_devd::ApiError {
+            code: "lan_scan_no_subnet".into(),
+            message: "no scannable private IPv4 subnet found on this machine".into(),
+            retryable: false,
+            details: None,
+        });
+
+        let payload = devd_operation_error_json(&error);
+
+        assert_eq!(payload["code"], "lan_scan_no_subnet");
+        assert_eq!(
+            payload["message"],
+            "no scannable private IPv4 subnet found on this machine"
+        );
+        assert_eq!(payload["retryable"], false);
     }
 
     #[test]

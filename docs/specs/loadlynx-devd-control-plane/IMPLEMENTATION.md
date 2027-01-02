@@ -11,7 +11,7 @@ The `/cc` Web owner-facing fast-status path now has a USB/devd-specific split be
 - `mains-aegis:tools/mains-aegis-devd` provides the reference pattern for localhost HTTP/SSE, scan/list/bind/connect, Web USB leases, artifact selection, dry-run flash, reset, monitor, bounded session logs and PSK redaction.
 - `mains-aegis:docs/specs/p8k3d-mains-aegis-devd/SPEC.md` defines the daemon safety model.
 - `mains-aegis:docs/specs/ypfpu-web-management-ui/SPEC.md` defines Web devd, firmware page, USB lease and artifact mismatch behavior.
-- LoadLynx `docs/specs/mdns-and-lan-discovery/SPEC.md` already defines ESP32-S3 hostname and browser subnet scan behavior.
+- LoadLynx `docs/specs/mdns-and-lan-discovery/SPEC.md` already defines ESP32-S3 hostname and devd LAN scan behavior (`POST /api/v1/lan/scan`).
 - LoadLynx `docs/interfaces/network-http-api.md` and `docs/interfaces/uart-link.md` define the current LAN API and dual-MCU control boundary.
 
 ## Implementation Notes
@@ -25,7 +25,7 @@ The `/cc` Web owner-facing fast-status path now has a USB/devd-specific split be
 - `loadlynx-devd bridge-http` is the browser/debug bridge and rejects non-loopback binds. Local Web development points `VITE_LOADLYNX_DEVD_URL` at this bridge; skill-driven hardware operations still use CLI IPC.
 - Saved USB hardware records use native devd IPC endpoints for local daemon access. HTTP URLs are accepted only as explicit LAN device transports (`--url` or saved HTTP transport records); they are rejected when used as a devd endpoint so CLI/devd workflows cannot silently fall back to the browser/debug bridge.
 - Unix IPC startup only removes confirmed stale socket files. If another daemon is still listening on the configured socket path, startup fails with an in-use error instead of unlinking the live endpoint.
-- devd scans native USB serial candidates, the cached digital `.esp32-port` USB path, LAN/mock candidates, but never writes selector cache files. When `.esp32-port` includes legacy metadata lines, devd reads only the path line and ignores metadata such as `mac=...`.
+- devd scans native USB serial candidates, the cached digital `.esp32-port` USB path, and mock candidates through `POST /api/v1/devices/scan`; LAN discovery is exposed separately through `POST /api/v1/lan/scan`. It never writes selector cache files. When `.esp32-port` includes legacy metadata lines, devd reads only the path line and ignores metadata such as `mac=...`.
 - Compatibility endpoints require an explicit `device_id`/`lease_id` when there is no unique active lease.
 - devd now manages USB CDC through lease-scoped per-port serial owners. Multiple Web/CLI clients may hold leases for the same device, but JSONL writes are serialized through the owner, request/response matching uses devd-generated unique `request_id` values, serial open/I/O failures are retried on later commands, and flash/reset reserve the port exclusively before invoking `espflash`.
 - While a lease-scoped serial owner is active, devd now keeps one background `get_status` cadence at `200 ms` for owner-facing `/cc` consumption, updates the USB compat cache from those matched responses, and serves the Web `/cc` devd path from that cache. This keeps USB request pressure bounded per port instead of per page.

@@ -45,7 +45,7 @@ LoadLynx 已有 ESP32-S3 数字板的局域网 HTTP API、mDNS 设计草案、We
 ## 需求列表
 
 - MUST: `loadlynx-devd serve` 不接收固定设备端口；设备必须通过 `scan -> user selects -> bind/connect/lease` 流程进入控制。
-- MUST: `POST /api/v1/devices/scan` 返回 ESP32-S3 serial candidates、STM32 probe candidates、LAN discovered devices、mock devices，并保留完整候选信息。
+- MUST: `POST /api/v1/devices/scan` 返回 ESP32-S3 serial candidates、STM32 probe candidates、mock devices，并保留完整候选信息；LAN discovered devices 由 `POST /api/v1/lan/scan` 返回。
 - MUST: 多个候选存在时 Web 和 CLI 均不得自动选择第一个、最近、已连接或已识别设备。
 - MUST: USB CDC 写入、WiFi 配网、safe settings、ESP32-S3 flash/reset/monitor 等需要占用数字板 USB CDC 的操作必须持有有效 per-device lease 或明确的 CLI exclusive session。同一 device/port 可以有多个有效 lease；普通 JSONL 写操作进入 per-port bounded FIFO 串行执行。STM32G431 analog probe-rs flash/reset 不是 USB CDC 操作，不得要求 saved USB device 或 USB lease；它必须使用 devd 扫描出的 `.stm32-port` probe selector evidence。
 - MUST: 固件烧录前校验 artifact 文件 SHA-256，并用 firmware identity 匹配 `build_id`、profile、features、target chip 和 defmt metadata。
@@ -126,9 +126,11 @@ the bridge only when the user has started it locally.
 
 ### devd HTTP bridge API
 
+- `GET /health` returns `{ ok, service, version, capabilities }`; `capabilities` advertises `lan_scan` for bridges that support LAN discovery.
 - `GET /api/v1/ping`
 - `GET /api/v1/devices`
 - `POST /api/v1/devices/scan`
+- `POST /api/v1/lan/scan`
 - `POST /api/v1/devices/{id}/bind`
 - `DELETE /api/v1/devices/{id}/binding`
 - `POST /api/v1/devices/{id}/connect`
@@ -160,7 +162,9 @@ Compatibility endpoints (`/api/v1/identity`, `/api/v1/status`, `/api/v1/network`
   2. Browser-accessible `.local` manual entry.
   3. devd DNS-SD/mDNS scan result.
   4. User-triggered limited `/24` HTTP scan.
-- Browser-only subnet scan remains explicit, bounded, and non-background.
+- LAN subnet scan is explicit, bounded, non-background, and executed by the local devd bridge (`POST /api/v1/lan/scan`).
+- `--allow-dev-cors` permits loopback dev origins and the hosted Web origin; `/api/v1/wifi/credentials` still rejects non-loopback browser origins.
+- The Web client distinguishes bridges without the `lan_scan` capability and tells the user to update `loadlynx-devd` when the hosted page requires a newer bridge.
 
 ### USB-HTTP bridge
 

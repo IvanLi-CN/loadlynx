@@ -32,6 +32,7 @@ export {
   ENABLE_MOCK_DEVTOOLS,
   HttpApiError,
   isDevdCompatBaseUrl,
+  isDevdLoopbackPageOrigin,
   isHttpApiError,
   isMockBaseUrl,
   supportsBackupWifiCredentials,

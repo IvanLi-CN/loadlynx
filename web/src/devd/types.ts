@@ -51,6 +51,18 @@ export interface DevdScanResponse {
   devices: DevdDevice[];
 }
 
+export interface DevdLanScanDevice {
+  ip: string;
+  base_url: string;
+  hostname?: string | null;
+  identity: Identity;
+}
+
+export interface DevdLanScanResponse {
+  subnets: string[];
+  devices: DevdLanScanDevice[];
+}
+
 export interface DevdLease {
   lease_id: string;
   device_id: string;

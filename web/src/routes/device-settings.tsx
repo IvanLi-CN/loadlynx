@@ -1082,7 +1082,9 @@ export function DeviceSettingsRoute() {
                   </div>
                   {!backupWifiCredentialsSupported ? (
                     <div className="ll-alert ll-alert-warning shadow-sm text-xs">
-                      <span>WiFi credentials require local USB/devd.</span>
+                      <span>
+                        WiFi credentials require a local loopback page.
+                      </span>
                     </div>
                   ) : null}
                   {backupPdUnsupported ? (

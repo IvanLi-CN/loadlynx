@@ -1,3 +1,5 @@
+import { withTargetAddressSpace } from "../lib/local-network.ts";
+
 const TAB_ID =
   typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
@@ -48,8 +50,53 @@ export function isDevdCompatBaseUrl(baseUrl: string): boolean {
   }
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    hostname === "::1"
+  );
+}
+
+export function isDevdLoopbackPageOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return (
+      url.protocol === "http:" &&
+      url.port.length > 0 &&
+      isLoopbackHostname(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackPageOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      isLoopbackHostname(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function supportsBackupWifiCredentials(baseUrl: string): boolean {
-  return Boolean(baseUrl);
+  if (!baseUrl) {
+    return false;
+  }
+  if (isMockBaseUrl(baseUrl)) {
+    return true;
+  }
+  if (typeof window === "undefined") {
+    return true;
+  }
+  return isDevdCompatBaseUrl(baseUrl)
+    ? isDevdLoopbackPageOrigin(window.location.origin)
+    : isLoopbackPageOrigin(window.location.origin);
 }
 
 const DEVICE_HTTP_TIMEOUT_MS = 15_000;
@@ -210,12 +257,15 @@ async function httpJson<T>(
     controller.abort();
   }, DEVICE_HTTP_TIMEOUT_MS);
   try {
-    response = await fetch(url.toString(), {
-      ...init,
-      method,
-      headers,
-      signal: init?.signal ?? controller.signal,
-    });
+    response = await fetch(
+      url.toString(),
+      withTargetAddressSpace(url, {
+        ...init,
+        method,
+        headers,
+        signal: init?.signal ?? controller.signal,
+      }),
+    );
   } catch (error) {
     if (!init?.signal && controller.signal.aborted) {
       throw makeDeviceTimeoutError(
