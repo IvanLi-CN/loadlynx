@@ -2,7 +2,7 @@
 
 ## 背景与目标
 
-数字板（ESP32-S3）当前使用 `esp-hal` + `esp-wifi` + `embassy-net` 提供 HTTP API（端口 80），Web 前端通过 `baseUrl` 与每台设备通信，并已经为 CORS 与 Private Network Access 配置了必要的响应头，允许远端托管的 Web 前端访问局域网中的设备。
+数字板（ESP32-S3）当前使用 `esp-hal` + `esp-wifi` + `embassy-net` 提供 HTTP API（端口 80），Web 前端通过 `baseUrl` 与每台设备通信，并已经为 CORS、Private Network Access 与 Local Network Access 配置了必要的响应头，允许远端托管的 Web 前端访问局域网中的设备。
 
 现状问题是：用户需要手动输入设备 IP 地址，既不友好又容易出错。硬件侧已经具备本地显示屏，可以在设备上显示名称与网络信息。本设计希望利用 mDNS/.local 主机名和有限范围的局域网扫描，改善设备发现体验，同时保持实现简单、行为可预测。
 

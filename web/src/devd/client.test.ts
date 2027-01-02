@@ -4,7 +4,9 @@ import {
   __testDevdJson,
   __testMockDevd,
   buildDevdCompatBaseUrl,
+  classifyDevdNetworkFailure,
   DevdApiError,
+  scanDevdLanDevices,
 } from "./client.ts";
 
 test("mock devd rejects unsupported routes instead of returning fake success", () => {
@@ -82,9 +84,7 @@ test("devd client declares loopback target address space", async () => {
   };
 
   try {
-    await __testDevdJson("http://127.0.0.1:30180", "/api/v1/lan/scan", {
-      method: "POST",
-    });
+    await scanDevdLanDevices("http://127.0.0.1:30180");
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.input).toBe("http://127.0.0.1:30180/api/v1/lan/scan");
@@ -94,6 +94,30 @@ test("devd client declares loopback target address space", async () => {
     });
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test.each([
+  ["reachable", false, false],
+  ["cors_blocked", true, false],
+  ["unreachable", true, true],
+] as const)("classifies devd network failure as %s", async (expected, corsFails, noCorsFails) => {
+  const calls: Array<RequestInit | undefined> = [];
+  const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(init);
+    const isNoCors = init?.mode === "no-cors";
+    if ((isNoCors && noCorsFails) || (!isNoCors && corsFails)) {
+      throw new TypeError("Failed to fetch");
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+
+  await expect(
+    classifyDevdNetworkFailure("http://127.0.0.1:30180", fetchImpl),
+  ).resolves.toBe(expected);
+  expect(calls).toHaveLength(corsFails ? 2 : 1);
+  if (corsFails) {
+    expect(calls[1]).toMatchObject({ mode: "no-cors" });
   }
 });
 

@@ -57,6 +57,25 @@ test("hosted pages cannot read WiFi credentials from LAN or devd devices", () =>
   ).toBe(true);
 });
 
+test("loopback page origin rules match devd and direct-device guards", () => {
+  const devdBaseUrl =
+    "http://127.0.0.1:24567/api/compat?device_id=ll-001&lease_id=lease-001";
+
+  vi.stubGlobal("window", { location: { origin: "http://localhost" } });
+  expect(supportsBackupWifiCredentials("http://192.0.2.55")).toBe(true);
+  expect(supportsBackupWifiCredentials(devdBaseUrl)).toBe(false);
+
+  vi.stubGlobal("window", { location: { origin: "https://localhost:5173" } });
+  expect(supportsBackupWifiCredentials("http://192.0.2.55")).toBe(true);
+  expect(supportsBackupWifiCredentials(devdBaseUrl)).toBe(false);
+
+  vi.stubGlobal("window", {
+    location: { origin: "http://192.168.31.10:22848" },
+  });
+  expect(supportsBackupWifiCredentials("http://192.0.2.55")).toBe(false);
+  expect(supportsBackupWifiCredentials(devdBaseUrl)).toBe(false);
+});
+
 test("device HTTP requests time out instead of staying pending forever", async () => {
   vi.useFakeTimers();
   vi.spyOn(globalThis, "fetch").mockImplementation(

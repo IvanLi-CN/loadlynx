@@ -50,15 +50,34 @@ export function isDevdCompatBaseUrl(baseUrl: string): boolean {
   }
 }
 
-function isLoopbackPageOrigin(origin: string): boolean {
+function isLoopbackHostname(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    hostname === "::1"
+  );
+}
+
+export function isDevdLoopbackPageOrigin(origin: string): boolean {
   try {
     const url = new URL(origin);
     return (
       url.protocol === "http:" &&
       url.port.length > 0 &&
-      (url.hostname === "localhost" ||
-        url.hostname === "127.0.0.1" ||
-        url.hostname === "[::1]")
+      isLoopbackHostname(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isLoopbackPageOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      isLoopbackHostname(url.hostname)
     );
   } catch {
     return false;
@@ -75,7 +94,9 @@ export function supportsBackupWifiCredentials(baseUrl: string): boolean {
   if (typeof window === "undefined") {
     return true;
   }
-  return isLoopbackPageOrigin(window.location.origin);
+  return isDevdCompatBaseUrl(baseUrl)
+    ? isDevdLoopbackPageOrigin(window.location.origin)
+    : isLoopbackPageOrigin(window.location.origin);
 }
 
 const DEVICE_HTTP_TIMEOUT_MS = 15_000;

@@ -23,6 +23,8 @@ test.each([
   "https://loadlynx.ivanli.cc/version.json",
   "http://203.0.113.5",
   "http://172.32.0.1",
+  "http://127.example.com",
+  "http://127.0.0.1.evil.com",
   "https://example.com",
 ] as const)("does not classify %s as local or loopback", (url) => {
   expect(withTargetAddressSpace(url)).not.toHaveProperty("targetAddressSpace");

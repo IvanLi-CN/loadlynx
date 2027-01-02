@@ -2,7 +2,8 @@ import { expect, test } from "vitest";
 
 import { HttpApiError } from "../api/client.ts";
 import type { FastStatusView } from "../api/types.ts";
-import { getOverviewTopRightDetail } from "./devices.tsx";
+import { DevdApiError } from "../devd/client.ts";
+import { getOverviewTopRightDetail, resolveLanScanError } from "./devices.tsx";
 
 function t(key: string): string {
   const translations: Record<string, string> = {
@@ -73,4 +74,67 @@ test("overview top-right detail prioritizes live status summary", () => {
       fallbackDetail: "No live identity",
     }),
   ).toBe("Link up · All clear");
+});
+
+test("LAN scan errors distinguish subnet, browser blocking, and unreachable devd", async () => {
+  const t = (key: string, options?: Record<string, string>) =>
+    `${key}|${JSON.stringify(options ?? {})}`;
+  const baseOptions = {
+    t,
+    devdUrl: "http://127.0.0.1:30180",
+    devdBind: "127.0.0.1:30180",
+    isDevdLoopbackPage: false,
+  };
+
+  await expect(
+    resolveLanScanError(
+      new DevdApiError({
+        status: 400,
+        code: "lan_scan_no_subnet",
+        message: "no subnet",
+      }),
+      baseOptions,
+    ),
+  ).resolves.toBe("devices.scanNoSubnet|{}");
+
+  const networkError = new DevdApiError({
+    status: 0,
+    code: "NETWORK_ERROR",
+    message: "Failed to fetch",
+  });
+
+  await expect(
+    resolveLanScanError(networkError, {
+      ...baseOptions,
+      classifyNetworkFailure: async () => "cors_blocked",
+    }),
+  ).resolves.toBe(
+    'devices.scanDevdOriginBlocked|{"url":"http://127.0.0.1:30180","bind":"127.0.0.1:30180","message":"Failed to fetch"}',
+  );
+
+  await expect(
+    resolveLanScanError(networkError, {
+      ...baseOptions,
+      isDevdLoopbackPage: true,
+      classifyNetworkFailure: async () => "unreachable",
+    }),
+  ).resolves.toBe(
+    'devices.scanDevdUnavailable|{"url":"http://127.0.0.1:30180","bind":"127.0.0.1:30180","message":"Failed to fetch"}',
+  );
+
+  await expect(
+    resolveLanScanError(networkError, {
+      ...baseOptions,
+      classifyNetworkFailure: async () => "unreachable",
+    }),
+  ).resolves.toBe(
+    'devices.scanDevdUnavailableOrBlocked|{"url":"http://127.0.0.1:30180","bind":"127.0.0.1:30180","message":"Failed to fetch"}',
+  );
+
+  await expect(
+    resolveLanScanError(networkError, {
+      ...baseOptions,
+      classifyNetworkFailure: async () => "reachable",
+    }),
+  ).resolves.toBe('devices.scanFailed|{"message":"Failed to fetch"}');
 });

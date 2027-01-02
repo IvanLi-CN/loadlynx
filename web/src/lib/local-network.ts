@@ -4,15 +4,28 @@ type LocalNetworkRequestInit = RequestInit & {
   targetAddressSpace?: TargetAddressSpace;
 };
 
-function isPrivateIpv4(hostname: string): boolean {
-  const parts = hostname.split(".").map(Number);
+function parseIpv4(hostname: string): [number, number, number, number] | null {
+  const parts = hostname.split(".");
+  if (parts.length !== 4) {
+    return null;
+  }
+  const octets = parts.map((part) =>
+    /^\d{1,3}$/.test(part) ? Number(part) : Number.NaN,
+  );
   if (
-    parts.length !== 4 ||
-    parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)
+    octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)
   ) {
+    return null;
+  }
+  return octets as [number, number, number, number];
+}
+
+function isPrivateIpv4(hostname: string): boolean {
+  const octets = parseIpv4(hostname);
+  if (!octets) {
     return false;
   }
-  const [a, b] = parts;
+  const [a, b] = octets;
   return (
     a === 10 ||
     (a === 172 && b >= 16 && b <= 31) ||
@@ -31,15 +44,17 @@ function targetAddressSpaceForHostname(
   if (!host) {
     return undefined;
   }
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.startsWith("127.") ||
-    host === "::1"
-  ) {
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") {
     return "loopback";
   }
-  if (isPrivateIpv4(host) || host.endsWith(".local")) {
+  const ipv4 = parseIpv4(host);
+  if (ipv4?.[0] === 127) {
+    return "loopback";
+  }
+  if (ipv4 && isPrivateIpv4(host)) {
+    return "local";
+  }
+  if (host.endsWith(".local")) {
     return "local";
   }
   if (host.includes(":")) {

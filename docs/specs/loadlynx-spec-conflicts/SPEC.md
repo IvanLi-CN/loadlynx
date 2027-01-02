@@ -87,9 +87,9 @@ None。本规格聚合既有契约；接口所有权仍属于下列 References �
 - Given calibration 页面发生 mount、切换设备、切换 tab 或离开 route
   When 需要改变 calibration mode
   Then 所有写入均由同一 coordinator 发出。
-- Given 用户提供任意 IPv4 地址
-  When 触发 LAN scan
-  Then 扫描范围仍只来自本机 `loadlynx-devd` 枚举的私网 `/24`，不接受用户输入作为 seed。
+- Given 用户触发 LAN scan
+  When Web 请求本机 `loadlynx-devd` 的 `POST /api/v1/lan/scan`
+  Then 扫描范围只来自本机 `loadlynx-devd` 枚举的私网 `/24`，Web 不接受用户输入作为 seed。
 - Given UART 请求引用缺失或类型不匹配的 live PDO/APDO
   When 模拟板处理请求
   Then 返回 NACK，且不会以 Safe5V fallback 返回成功 ACK。

@@ -32,7 +32,9 @@ export {
   ENABLE_MOCK_DEVTOOLS,
   HttpApiError,
   isDevdCompatBaseUrl,
+  isDevdLoopbackPageOrigin,
   isHttpApiError,
+  isLoopbackPageOrigin,
   isMockBaseUrl,
   supportsBackupWifiCredentials,
 } from "./client-core.ts";

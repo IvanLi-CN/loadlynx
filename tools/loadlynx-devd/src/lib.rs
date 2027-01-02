@@ -172,6 +172,7 @@ impl DevdConfig {
 pub struct AppState {
     inner: Arc<Mutex<DevdState>>,
     serial: Arc<Mutex<SerialOwnerRegistry>>,
+    lan_scan_semaphore: Arc<Semaphore>,
     events: broadcast::Sender<DevdEvent>,
     repo_root: PathBuf,
     #[cfg(test)]
@@ -820,7 +821,7 @@ async fn dispatch_ipc_operation_result(
         "health" => Ok(health().await.0),
         "devices.list" => Ok(list_devices(State(state)).await.0),
         "devices.scan" => Ok(scan_devices(State(state)).await?.0),
-        "lan.scan" => Ok(scan_lan_devices().await?.0),
+        "lan.scan" => Ok(scan_lan_devices(State(state)).await?.0),
         "devices.artifact.select" => {
             let id = required_string(&params, "device_id")?;
             let input: ArtifactSelectRequest = serde_json::from_value(params)
@@ -1070,6 +1071,7 @@ impl AppState {
         let state = Self {
             inner: Arc::new(Mutex::new(DevdState::default())),
             serial: Arc::new(Mutex::new(SerialOwnerRegistry::default())),
+            lan_scan_semaphore: Arc::new(Semaphore::new(LAN_SCAN_MAX_CONCURRENCY)),
             events,
             repo_root,
             #[cfg(test)]
@@ -1167,6 +1169,8 @@ fn router(state: AppState, web_root: Option<PathBuf>, allow_dev_cors: bool) -> R
             .layer(middleware::from_fn(add_local_network_allow_header));
     }
 
+    router = router.layer(middleware::from_fn(reject_disallowed_browser_origin));
+
     if let Some(web_root) = web_root {
         router = router.fallback_service(ServeDir::new(web_root));
     }
@@ -1188,6 +1192,18 @@ fn is_loopback_dev_origin(origin: &HeaderValue) -> bool {
 
 fn is_allowed_browser_origin(origin: &HeaderValue) -> bool {
     is_loopback_dev_origin(origin) || origin.to_str().ok() == Some(LOADLYNX_WEB_ORIGIN)
+}
+
+async fn reject_disallowed_browser_origin(request: Request, next: Next) -> Response {
+    if request
+        .headers()
+        .get(header::ORIGIN)
+        .is_some_and(|origin| !is_allowed_browser_origin(origin))
+    {
+        return HttpError::forbidden("forbidden_origin", "browser origin is not allowed")
+            .into_response();
+    }
+    next.run(request).await
 }
 
 async fn add_local_network_allow_header(request: Request, next: Next) -> Response {
@@ -1328,18 +1344,36 @@ fn local_lan_subnet_bases() -> Result<Vec<Ipv4Addr>, HttpError> {
             format!("failed to enumerate local network interfaces: {error}"),
         )
     })?;
+    Ok(collect_lan_subnet_bases(interfaces.into_iter().filter_map(
+        |iface| match iface.addr {
+            if_addrs::IfAddr::V4(v4) => Some((v4.ip, v4.netmask)),
+            _ => None,
+        },
+    )))
+}
+
+fn collect_lan_subnet_bases(
+    interfaces: impl IntoIterator<Item = (Ipv4Addr, Ipv4Addr)>,
+) -> Vec<Ipv4Addr> {
     let mut bases = Vec::new();
-    for iface in interfaces {
-        let if_addrs::IfAddr::V4(v4) = iface.addr else {
-            continue;
-        };
-        if let Some(base) = lan_subnet_base(v4.ip, v4.netmask) {
+    for (ip, netmask) in interfaces {
+        if let Some(base) = lan_subnet_base(ip, netmask) {
             if !bases.contains(&base) {
                 bases.push(base);
             }
         }
     }
-    Ok(bases)
+    bases
+}
+
+fn lan_scan_subnets_or_error(bases: &[Ipv4Addr]) -> Result<Vec<String>, HttpError> {
+    if bases.is_empty() {
+        return Err(HttpError::bad_request(
+            "lan_scan_no_subnet",
+            "no scannable private IPv4 subnet found on this machine (requires 10/172.16-31/192.168 with prefix <= /24)",
+        ));
+    }
+    Ok(bases.iter().map(|base| format!("{base}/24")).collect())
 }
 
 fn is_loadlynx_identity(value: &Value) -> bool {
@@ -1376,18 +1410,9 @@ fn sort_lan_scan_devices(devices: &mut [Value]) {
     });
 }
 
-async fn scan_lan_devices() -> Result<Json<Value>, HttpError> {
+async fn scan_lan_devices(State(state): State<AppState>) -> Result<Json<Value>, HttpError> {
     let bases = local_lan_subnet_bases()?;
-    let subnets = bases
-        .iter()
-        .map(|base| format!("{base}/24"))
-        .collect::<Vec<_>>();
-    if bases.is_empty() {
-        return Err(HttpError::bad_request(
-            "lan_scan_no_subnet",
-            "no scannable private IPv4 subnet found on this machine (requires 10/172.16-31/192.168 with prefix <= /24)",
-        ));
-    }
+    let subnets = lan_scan_subnets_or_error(&bases)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(LAN_SCAN_PER_HOST_TIMEOUT_MS))
         .no_proxy()
@@ -1398,7 +1423,7 @@ async fn scan_lan_devices() -> Result<Json<Value>, HttpError> {
                 format!("failed to build LAN scan client: {error}"),
             )
         })?;
-    let semaphore = Arc::new(Semaphore::new(LAN_SCAN_MAX_CONCURRENCY));
+    let semaphore = state.lan_scan_semaphore.clone();
     let mut tasks = JoinSet::new();
     for base in bases {
         let [a, b, c, _] = base.octets();
@@ -6311,6 +6336,9 @@ mod tests {
         assert!(!is_allowed_browser_origin(&HeaderValue::from_static(
             "https://example.com"
         )));
+        assert!(!is_allowed_browser_origin(&HeaderValue::from_static(
+            "http://192.168.31.10:22848"
+        )));
     }
 
     #[tokio::test]
@@ -6377,6 +6405,21 @@ mod tests {
         assert_eq!(error.0.code, "forbidden_origin");
     }
 
+    #[tokio::test]
+    async fn browser_bridge_rejects_untrusted_browser_origin() {
+        let app = router(AppState::new(PathBuf::from(".")), None, true);
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/lan/scan")
+            .header(header::ORIGIN, "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
     #[test]
     fn private_lan_ipv4_matches_rfc1918_boundaries() {
         assert!(is_private_lan_ipv4(Ipv4Addr::new(10, 0, 0, 1)));
@@ -6418,6 +6461,36 @@ mod tests {
         );
         assert_eq!(lan_subnet_base(Ipv4Addr::new(127, 0, 0, 1), slash_24), None);
         assert_eq!(lan_subnet_base(Ipv4Addr::new(8, 8, 8, 8), slash_24), None);
+    }
+
+    #[test]
+    fn collect_lan_subnet_bases_filters_and_dedupes_interfaces() {
+        let slash_24 = Ipv4Addr::new(255, 255, 255, 0);
+        let slash_25 = Ipv4Addr::new(255, 255, 255, 128);
+        let interfaces = vec![
+            (Ipv4Addr::new(192, 168, 31, 6), slash_24),
+            (Ipv4Addr::new(192, 168, 31, 7), slash_24),
+            (Ipv4Addr::new(10, 1, 2, 3), slash_24),
+            (Ipv4Addr::new(192, 168, 32, 6), slash_25),
+            (Ipv4Addr::new(127, 0, 0, 1), slash_24),
+            (Ipv4Addr::new(8, 8, 8, 8), slash_24),
+        ];
+
+        assert_eq!(
+            collect_lan_subnet_bases(interfaces),
+            vec![Ipv4Addr::new(192, 168, 31, 0), Ipv4Addr::new(10, 1, 2, 0)]
+        );
+        assert!(collect_lan_subnet_bases(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn lan_scan_no_subnet_error_has_stable_code() {
+        let error = lan_scan_subnets_or_error(&[]).expect_err("empty interfaces must fail");
+        assert_eq!(error.0.code, "lan_scan_no_subnet");
+        assert_eq!(
+            lan_scan_subnets_or_error(&[Ipv4Addr::new(192, 168, 31, 0)]).unwrap(),
+            vec!["192.168.31.0/24"]
+        );
     }
 
     fn required_identity_fixture() -> Value {
@@ -6470,6 +6543,9 @@ mod tests {
         )));
         assert!(!is_wifi_credentials_origin_allowed(Some(
             &HeaderValue::from_static("https://example.com")
+        )));
+        assert!(!is_wifi_credentials_origin_allowed(Some(
+            &HeaderValue::from_static("http://192.168.31.10:22848")
         )));
     }
 

@@ -405,7 +405,11 @@ export const resources = {
         scanWarning:
           "这会请求本机 loadlynx-devd bridge 枚举当前 LAN 网段并探测 LoadLynx 设备。需要以 --allow-dev-cors 启动本机 bridge。",
         scanDevdUnavailable:
-          "无法连接本机 loadlynx-devd（{{url}}）。请先运行 loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors 后重试。",
+          "无法连接本机 loadlynx-devd（{{url}}）：{{message}}。请先运行 loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors 后重试。",
+        scanDevdOriginBlocked:
+          "浏览器拦截了对本机 loadlynx-devd（{{url}}）的跨源或本地网络请求：{{message}}。请确认 bridge 以 --allow-dev-cors 启动，并允许本站访问本地网络后重试。",
+        scanDevdUnavailableOrBlocked:
+          "无法访问本机 loadlynx-devd（{{url}}）：bridge 可能未启动，或浏览器拦截了跨源/本地网络请求（{{message}}）。请确认已运行 loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors，并允许本站访问本地网络后重试。",
         scanNoSubnet:
           "本机未发现可扫描的私网 IPv4 网段（需要 10/172.16–31/192.168 私网地址且前缀不大于 /24）。",
         scannedSubnets: "已扫描网段：{{subnets}}",
@@ -920,7 +924,11 @@ export const resources = {
         scanWarning:
           "This asks the local loadlynx-devd bridge to enumerate the current LAN subnets and probe for LoadLynx devices. Start the local bridge with --allow-dev-cors.",
         scanDevdUnavailable:
-          "Cannot reach local loadlynx-devd ({{url}}). Start loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors and try again.",
+          "Cannot reach local loadlynx-devd ({{url}}): {{message}}. Start loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors and try again.",
+        scanDevdOriginBlocked:
+          "The browser blocked the cross-origin or local-network request to local loadlynx-devd ({{url}}): {{message}}. Start the bridge with --allow-dev-cors and allow this site to access local network devices, then retry.",
+        scanDevdUnavailableOrBlocked:
+          "Cannot reach local loadlynx-devd ({{url}}): the bridge may not be running, or the browser blocked the cross-origin/local-network request ({{message}}). Start loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors and allow this site to access local network devices, then retry.",
         scanNoSubnet:
           "No scannable private IPv4 subnet was found on this machine (requires 10/172.16–31/192.168 with prefix <= /24).",
         scannedSubnets: "Scanned subnets: {{subnets}}",

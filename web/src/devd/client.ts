@@ -299,6 +299,51 @@ function mockDevd<T>(path: string, init?: RequestInit): T {
   });
 }
 
+export type DevdNetworkFailureKind =
+  | "reachable"
+  | "cors_blocked"
+  | "unreachable";
+
+type FetchLike = (
+  input: RequestInfo | URL,
+  init?: RequestInit,
+) => Promise<Response>;
+
+export async function classifyDevdNetworkFailure(
+  baseUrl: string = DEFAULT_DEVD_BASE_URL,
+  fetchImpl: FetchLike = globalThis.fetch.bind(globalThis),
+): Promise<DevdNetworkFailureKind> {
+  let url: string;
+  try {
+    url = new URL("/health", baseUrl).toString();
+  } catch {
+    return "unreachable";
+  }
+  try {
+    await fetchImpl(
+      url,
+      withTargetAddressSpace(url, { method: "GET", cache: "no-store" }),
+    );
+    return "reachable";
+  } catch {
+    // Retry without CORS so a reachable server that omits CORS/LNA headers
+    // can be distinguished from an unreachable daemon.
+  }
+  try {
+    await fetchImpl(
+      url,
+      withTargetAddressSpace(url, {
+        method: "GET",
+        mode: "no-cors",
+        cache: "no-store",
+      }),
+    );
+    return "cors_blocked";
+  } catch {
+    return "unreachable";
+  }
+}
+
 export const __testMockDevd = mockDevd;
 export const __testDevdJson = devdJson;
 

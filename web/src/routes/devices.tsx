@@ -1,20 +1,23 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { HttpApiError } from "../api/client.ts";
 import {
   ENABLE_MOCK_DEVTOOLS,
   getIdentity,
   getWifiStatus,
+  isDevdLoopbackPageOrigin,
   isHttpApiError,
 } from "../api/client.ts";
 import type { ControlView, FastStatusView, Identity } from "../api/types.ts";
 import { PageContainer } from "../components/layout/page-container.tsx";
 import {
   buildDevdCompatBaseUrl,
+  classifyDevdNetworkFailure,
   DEFAULT_DEVD_BASE_URL,
   DevdApiError,
+  type DevdNetworkFailureKind,
 } from "../devd/client.ts";
 import {
   useCreateDevdLease,
@@ -95,6 +98,59 @@ export function getOverviewTopRightDetail({
   return fallbackDetail;
 }
 
+type LanScanErrorOptions = {
+  t: OverviewTranslator;
+  devdUrl: string;
+  devdBind: string;
+  isDevdLoopbackPage: boolean;
+  classifyNetworkFailure?: (
+    baseUrl?: string,
+  ) => Promise<DevdNetworkFailureKind>;
+};
+
+export async function resolveLanScanError(
+  error: unknown,
+  options: LanScanErrorOptions,
+): Promise<string> {
+  const { t, devdUrl, devdBind, isDevdLoopbackPage } = options;
+  if (error instanceof DevdApiError) {
+    if (error.code === "lan_scan_no_subnet") {
+      return t("devices.scanNoSubnet");
+    }
+    if (error.code === "NETWORK_ERROR") {
+      const classify =
+        options.classifyNetworkFailure ?? classifyDevdNetworkFailure;
+      const kind = await classify(devdUrl);
+      if (kind === "reachable") {
+        return t("devices.scanFailed", { message: error.message });
+      }
+      if (kind === "cors_blocked") {
+        return t("devices.scanDevdOriginBlocked", {
+          url: devdUrl,
+          bind: devdBind,
+          message: error.message,
+        });
+      }
+      return isDevdLoopbackPage
+        ? t("devices.scanDevdUnavailable", {
+            url: devdUrl,
+            bind: devdBind,
+            message: error.message,
+          })
+        : t("devices.scanDevdUnavailableOrBlocked", {
+            url: devdUrl,
+            bind: devdBind,
+            message: error.message,
+          });
+    }
+    return t("devices.scanFailed", { message: error.message });
+  }
+  return t("devices.scanFailed", {
+    message:
+      error instanceof Error ? error.message : t("dashboard.errors.unknown"),
+  });
+}
+
 function isLikelyLanBaseUrl(baseUrl: string): boolean {
   try {
     const url = new URL(baseUrl);
@@ -153,6 +209,8 @@ export function DevicesRoute() {
 
   const devdLanScan = useDevdLanScan();
   const [isScanPanelOpen, setIsScanPanelOpen] = useState(false);
+  const [lanScanError, setLanScanError] = useState<string | null>(null);
+  const lanScanAttempt = useRef(0);
   const devdScan = useDevdScan();
   const createDevdLease = useCreateDevdLease();
   const [devdDevices, setDevdDevices] = useState<DevdDevice[]>([]);
@@ -169,29 +227,28 @@ export function DevicesRoute() {
   const lanScanDevices = devdLanScan.data?.devices ?? [];
   const lanScanSubnets = devdLanScan.data?.subnets ?? [];
   const lanScanCompleted = devdLanScan.isSuccess;
-  const lanScanError = (() => {
-    const error = devdLanScan.error;
-    if (!error) return null;
-    if (error instanceof DevdApiError) {
-      if (error.code === "NETWORK_ERROR") {
-        return t("devices.scanDevdUnavailable", {
-          url: DEFAULT_DEVD_BASE_URL,
-          bind: devdBridgeBind,
-        });
-      }
-      if (error.code === "lan_scan_no_subnet") {
-        return t("devices.scanNoSubnet");
-      }
-    }
-    return error instanceof Error
-      ? error.message
-      : t("dashboard.errors.unknown");
-  })();
 
   const startLanScan = () => {
     if (isDemoMode) return;
+    const attempt = ++lanScanAttempt.current;
+    setLanScanError(null);
     devdLanScan.reset();
-    devdLanScan.mutate();
+    devdLanScan.mutate(undefined, {
+      onError: (error) => {
+        void resolveLanScanError(error, {
+          t,
+          devdUrl: DEFAULT_DEVD_BASE_URL,
+          devdBind: devdBridgeBind,
+          isDevdLoopbackPage:
+            typeof window !== "undefined" &&
+            isDevdLoopbackPageOrigin(window.location.origin),
+        }).then((message) => {
+          if (lanScanAttempt.current === attempt) {
+            setLanScanError(message);
+          }
+        });
+      },
+    });
   };
 
   const isScanning = devdLanScan.isPending;
