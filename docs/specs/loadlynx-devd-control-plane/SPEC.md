@@ -126,6 +126,7 @@ the bridge only when the user has started it locally.
 
 ### devd HTTP bridge API
 
+- `GET /health` returns `{ ok, service, version, capabilities }`; `capabilities` advertises `lan_scan` for bridges that support LAN discovery.
 - `GET /api/v1/ping`
 - `GET /api/v1/devices`
 - `POST /api/v1/devices/scan`
@@ -163,6 +164,7 @@ Compatibility endpoints (`/api/v1/identity`, `/api/v1/status`, `/api/v1/network`
   4. User-triggered limited `/24` HTTP scan.
 - LAN subnet scan is explicit, bounded, non-background, and executed by the local devd bridge (`POST /api/v1/lan/scan`).
 - `--allow-dev-cors` permits loopback dev origins and the hosted Web origin; `/api/v1/wifi/credentials` still rejects non-loopback browser origins.
+- The Web client distinguishes bridges without the `lan_scan` capability and tells the user to update `loadlynx-devd` when the hosted page requires a newer bridge.
 
 ### USB-HTTP bridge
 

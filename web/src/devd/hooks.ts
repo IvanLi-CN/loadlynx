@@ -25,7 +25,7 @@ export function useDevdScan(baseUrl: string = DEFAULT_DEVD_BASE_URL) {
 
 export function useDevdLanScan(baseUrl: string = DEFAULT_DEVD_BASE_URL) {
   return useMutation({
-    mutationFn: () => scanDevdLanDevices(baseUrl),
+    mutationFn: (signal?: AbortSignal) => scanDevdLanDevices(baseUrl, signal),
   });
 }
 

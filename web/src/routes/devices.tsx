@@ -117,10 +117,16 @@ export async function resolveLanScanError(
     if (error.code === "lan_scan_no_subnet") {
       return t("devices.scanNoSubnet");
     }
+    if (error.status === 404) {
+      return t("devices.scanDevdUnsupported");
+    }
     if (error.code === "NETWORK_ERROR") {
       const classify =
         options.classifyNetworkFailure ?? classifyDevdNetworkFailure;
       const kind = await classify(devdUrl);
+      if (kind === "unsupported") {
+        return t("devices.scanDevdUnsupported");
+      }
       if (kind === "reachable") {
         return t("devices.scanFailed", { message: error.message });
       }
@@ -227,6 +233,7 @@ export function DevicesRoute() {
   const [isScanPanelOpen, setIsScanPanelOpen] = useState(false);
   const [lanScanError, setLanScanError] = useState<string | null>(null);
   const lanScanAttempt = useRef(0);
+  const lanScanAbortRef = useRef<AbortController | null>(null);
   const devdScan = useDevdScan();
   const createDevdLease = useCreateDevdLease();
   const [devdDevices, setDevdDevices] = useState<DevdDevice[]>([]);
@@ -241,13 +248,23 @@ export function DevicesRoute() {
   const lanScanSubnets = devdLanScan.data?.subnets ?? [];
   const lanScanCompleted = devdLanScan.isSuccess;
 
+  useEffect(() => {
+    return () => {
+      lanScanAbortRef.current?.abort();
+    };
+  }, []);
+
   const startLanScan = () => {
     if (isDemoMode) return;
     const attempt = ++lanScanAttempt.current;
+    lanScanAbortRef.current?.abort();
+    const controller = new AbortController();
+    lanScanAbortRef.current = controller;
     setLanScanError(null);
     devdLanScan.reset();
-    devdLanScan.mutate(undefined, {
+    devdLanScan.mutate(controller.signal, {
       onError: (error) => {
+        if (controller.signal.aborted) return;
         void resolveLanScanError(error, {
           t,
           devdUrl: DEFAULT_DEVD_BASE_URL,
@@ -261,7 +278,21 @@ export function DevicesRoute() {
           }
         });
       },
+      onSettled: () => {
+        if (lanScanAbortRef.current === controller) {
+          lanScanAbortRef.current = null;
+        }
+      },
     });
+  };
+
+  const cancelLanScan = () => {
+    if (!lanScanAbortRef.current) return;
+    lanScanAttempt.current += 1;
+    lanScanAbortRef.current.abort();
+    lanScanAbortRef.current = null;
+    setLanScanError(null);
+    devdLanScan.reset();
   };
 
   const isScanning = devdLanScan.isPending;
@@ -747,6 +778,15 @@ export function DevicesRoute() {
                           ? t("devices.scanning")
                           : t("devices.startScan")}
                       </button>
+                      {isScanning ? (
+                        <button
+                          type="button"
+                          className="ll-button ll-button-ghost ll-button-sm"
+                          onClick={cancelLanScan}
+                        >
+                          {t("devices.cancel")}
+                        </button>
+                      ) : null}
                       {lanScanSubnets.length > 0 ? (
                         <div className="text-xs text-base-content/65">
                           {t("devices.scannedSubnets", {

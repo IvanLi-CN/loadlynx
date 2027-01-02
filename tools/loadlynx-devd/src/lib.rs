@@ -1216,7 +1216,12 @@ fn valid_port(port: &str) -> bool {
 }
 
 async fn health() -> Json<Value> {
-    Json(json!({"ok": true, "service": "loadlynx-devd"}))
+    Json(json!({
+        "ok": true,
+        "service": "loadlynx-devd",
+        "version": HOST_TOOLS_VERSION,
+        "capabilities": ["lan_scan"]
+    }))
 }
 
 async fn list_devices(State(state): State<AppState>) -> Json<Value> {
@@ -1388,12 +1393,16 @@ fn sort_lan_scan_devices(devices: &mut [Value]) {
     });
 }
 
-fn lan_scan_client() -> Result<reqwest::Client, reqwest::Error> {
+fn lan_scan_client_with_timeout(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
-        .timeout(Duration::from_millis(LAN_SCAN_PER_HOST_TIMEOUT_MS))
+        .timeout(timeout)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
+}
+
+fn lan_scan_client() -> Result<reqwest::Client, reqwest::Error> {
+    lan_scan_client_with_timeout(Duration::from_millis(LAN_SCAN_PER_HOST_TIMEOUT_MS))
 }
 
 async fn probe_lan_device(client: &reqwest::Client, base_url: &str) -> Option<Value> {
@@ -6363,26 +6372,54 @@ mod tests {
 
     #[tokio::test]
     async fn lan_scan_probe_does_not_follow_redirects() {
+        let identity_hits = Arc::new(AtomicUsize::new(0));
+        let redirect_hits = Arc::new(AtomicUsize::new(0));
         let app = Router::new()
-            .route(
-                "/api/v1/identity",
-                get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/redirect-target")]) }),
-            )
-            .route(
-                "/redirect-target",
-                get(|| async { Json(required_identity_fixture()) }),
-            );
+            .route("/api/v1/identity", {
+                let hits = identity_hits.clone();
+                get(move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::FOUND, [(header::LOCATION, "/redirect-target")])
+                    }
+                })
+            })
+            .route("/redirect-target", {
+                let hits = redirect_hits.clone();
+                get(move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        Json(required_identity_fixture())
+                    }
+                })
+            });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
 
-        let client = lan_scan_client().unwrap();
+        let client = lan_scan_client_with_timeout(Duration::from_secs(5)).unwrap();
         let result = probe_lan_device(&client, &format!("http://{addr}")).await;
         server.abort();
 
         assert!(result.is_none());
+        assert_eq!(identity_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(redirect_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn health_advertises_lan_scan_capability() {
+        let payload = health().await.0;
+        assert_eq!(payload["service"], "loadlynx-devd");
+        assert_eq!(payload["capabilities"], json!(["lan_scan"]));
+        assert!(
+            payload["version"]
+                .as_str()
+                .is_some_and(|version| !version.is_empty())
+        );
     }
 
     #[tokio::test]

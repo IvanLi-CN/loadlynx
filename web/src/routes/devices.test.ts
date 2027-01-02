@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { HttpApiError } from "../api/client.ts";
 import type { FastStatusView } from "../api/types.ts";
@@ -81,8 +81,7 @@ test("overview top-right detail prioritizes live status summary", () => {
 });
 
 test("LAN scan errors distinguish subnet, browser blocking, and unreachable devd", async () => {
-  const t = (key: string, options?: Record<string, string>) =>
-    `${key}|${JSON.stringify(options ?? {})}`;
+  const t = vi.fn((key: string) => key);
   const baseOptions = {
     t,
     devdUrl: "http://127.0.0.1:30180",
@@ -99,7 +98,16 @@ test("LAN scan errors distinguish subnet, browser blocking, and unreachable devd
       }),
       baseOptions,
     ),
-  ).resolves.toBe("devices.scanNoSubnet|{}");
+  ).resolves.toBe("devices.scanNoSubnet");
+  expect(t).toHaveBeenLastCalledWith("devices.scanNoSubnet");
+
+  await expect(
+    resolveLanScanError(
+      new DevdApiError({ status: 404, message: "devd HTTP 404" }),
+      baseOptions,
+    ),
+  ).resolves.toBe("devices.scanDevdUnsupported");
+  expect(t).toHaveBeenLastCalledWith("devices.scanDevdUnsupported");
 
   const networkError = new DevdApiError({
     status: 0,
@@ -112,9 +120,12 @@ test("LAN scan errors distinguish subnet, browser blocking, and unreachable devd
       ...baseOptions,
       classifyNetworkFailure: async () => "cors_blocked",
     }),
-  ).resolves.toBe(
-    'devices.scanDevdOriginBlocked|{"url":"http://127.0.0.1:30180","bind":"127.0.0.1:30180","message":"Failed to fetch"}',
-  );
+  ).resolves.toBe("devices.scanDevdOriginBlocked");
+  expect(t).toHaveBeenLastCalledWith("devices.scanDevdOriginBlocked", {
+    url: "http://127.0.0.1:30180",
+    bind: "127.0.0.1:30180",
+    message: "Failed to fetch",
+  });
 
   await expect(
     resolveLanScanError(networkError, {
@@ -122,25 +133,42 @@ test("LAN scan errors distinguish subnet, browser blocking, and unreachable devd
       isDevdLoopbackPage: true,
       classifyNetworkFailure: async () => "unreachable",
     }),
-  ).resolves.toBe(
-    'devices.scanDevdUnavailable|{"url":"http://127.0.0.1:30180","bind":"127.0.0.1:30180","message":"Failed to fetch"}',
-  );
+  ).resolves.toBe("devices.scanDevdUnavailable");
+  expect(t).toHaveBeenLastCalledWith("devices.scanDevdUnavailable", {
+    url: "http://127.0.0.1:30180",
+    bind: "127.0.0.1:30180",
+    message: "Failed to fetch",
+  });
 
   await expect(
     resolveLanScanError(networkError, {
       ...baseOptions,
       classifyNetworkFailure: async () => "unreachable",
     }),
-  ).resolves.toBe(
-    'devices.scanDevdUnavailableOrBlocked|{"url":"http://127.0.0.1:30180","bind":"127.0.0.1:30180","message":"Failed to fetch"}',
-  );
+  ).resolves.toBe("devices.scanDevdUnavailableOrBlocked");
+  expect(t).toHaveBeenLastCalledWith("devices.scanDevdUnavailableOrBlocked", {
+    url: "http://127.0.0.1:30180",
+    bind: "127.0.0.1:30180",
+    message: "Failed to fetch",
+  });
 
   await expect(
     resolveLanScanError(networkError, {
       ...baseOptions,
       classifyNetworkFailure: async () => "reachable",
     }),
-  ).resolves.toBe('devices.scanFailed|{"message":"Failed to fetch"}');
+  ).resolves.toBe("devices.scanFailed");
+  expect(t).toHaveBeenLastCalledWith("devices.scanFailed", {
+    message: "Failed to fetch",
+  });
+
+  await expect(
+    resolveLanScanError(networkError, {
+      ...baseOptions,
+      classifyNetworkFailure: async () => "unsupported",
+    }),
+  ).resolves.toBe("devices.scanDevdUnsupported");
+  expect(t).toHaveBeenLastCalledWith("devices.scanDevdUnsupported");
 });
 
 test("devd bridge bind normalizes localhost and rejects non-IP hosts", () => {

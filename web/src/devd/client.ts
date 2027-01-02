@@ -13,6 +13,35 @@ import type {
 export const DEFAULT_DEVD_BASE_URL =
   import.meta.env.VITE_LOADLYNX_DEVD_URL ?? "http://127.0.0.1:30180";
 
+const DEVD_HEALTH_TIMEOUT_MS = 3_000;
+const DEVD_LAN_SCAN_TIMEOUT_MS = 15_000;
+
+function withTimeoutSignal(
+  signal: AbortSignal | null | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeout = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) {
+    controller.abort();
+  } else {
+    signal?.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      globalThis.clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
+    },
+    didTimeout: () => timedOut,
+  };
+}
+
 function isStorybookRuntime(): boolean {
   return globalThis.__LOADLYNX_STORYBOOK__ === true;
 }
@@ -133,25 +162,40 @@ async function devdJson<T>(
   baseUrl: string,
   path: string,
   init?: RequestInit,
+  timeoutMs?: number,
 ): Promise<T> {
   if (isStorybookRuntime()) {
     return mockDevd<T>(path, init);
   }
 
   let response: Response;
+  const timeout =
+    timeoutMs === undefined
+      ? undefined
+      : withTimeoutSignal(init?.signal, timeoutMs);
+  let text: string;
   try {
     const url = new URL(path, baseUrl).toString();
     response = await fetch(
       url,
       withTargetAddressSpace(url, {
         ...init,
+        signal: timeout?.signal ?? init?.signal,
         headers: {
           "Content-Type": "application/json",
           ...(init?.headers as Record<string, string> | undefined),
         },
       }),
     );
+    text = await response.text();
   } catch (error) {
+    if (timeout?.didTimeout()) {
+      throw new DevdApiError({
+        status: 0,
+        code: "NETWORK_ERROR",
+        message: `devd request to ${path} timed out after ${timeoutMs}ms`,
+      });
+    }
     const message =
       error instanceof Error ? error.message : "devd network request failed";
     throw new DevdApiError({
@@ -159,9 +203,10 @@ async function devdJson<T>(
       code: "NETWORK_ERROR",
       message,
     });
+  } finally {
+    timeout?.cleanup();
   }
 
-  const text = await response.text();
   let data: unknown = null;
   if (text) {
     try {
@@ -302,12 +347,37 @@ function mockDevd<T>(path: string, init?: RequestInit): T {
 export type DevdNetworkFailureKind =
   | "reachable"
   | "cors_blocked"
-  | "unreachable";
+  | "unreachable"
+  | "unsupported";
 
 type FetchLike = (
   input: RequestInfo | URL,
   init?: RequestInit,
 ) => Promise<Response>;
+
+async function probeDevdHealth(
+  fetchImpl: FetchLike,
+  url: string,
+  init: RequestInit,
+  readJson: boolean,
+): Promise<{ body: unknown } | null> {
+  const timeout = withTimeoutSignal(undefined, DEVD_HEALTH_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(
+      url,
+      withTargetAddressSpace(url, { ...init, signal: timeout.signal }),
+    );
+    if (!readJson) {
+      return { body: null };
+    }
+    const body = await response.json().catch(() => null);
+    return { body };
+  } catch {
+    return null;
+  } finally {
+    timeout.cleanup();
+  }
+}
 
 export async function classifyDevdNetworkFailure(
   baseUrl: string = DEFAULT_DEVD_BASE_URL,
@@ -319,29 +389,35 @@ export async function classifyDevdNetworkFailure(
   } catch {
     return "unreachable";
   }
-  try {
-    await fetchImpl(
-      url,
-      withTargetAddressSpace(url, { method: "GET", cache: "no-store" }),
-    );
-    return "reachable";
-  } catch {
-    // Retry without CORS so a reachable server that omits CORS/PNA headers
-    // can be distinguished from an unreachable daemon.
+  const response = await probeDevdHealth(
+    fetchImpl,
+    url,
+    {
+      method: "GET",
+      cache: "no-store",
+    },
+    true,
+  );
+  if (response) {
+    const body = response.body as { capabilities?: unknown } | null;
+    return Array.isArray(body?.capabilities) &&
+      body.capabilities.includes("lan_scan")
+      ? "reachable"
+      : "unsupported";
   }
-  try {
-    await fetchImpl(
-      url,
-      withTargetAddressSpace(url, {
-        method: "GET",
-        mode: "no-cors",
-        cache: "no-store",
-      }),
-    );
-    return "cors_blocked";
-  } catch {
-    return "unreachable";
-  }
+  // Retry without CORS so a reachable server that omits CORS/PNA headers
+  // can be distinguished from an unreachable daemon.
+  const noCorsResponse = await probeDevdHealth(
+    fetchImpl,
+    url,
+    {
+      method: "GET",
+      mode: "no-cors",
+      cache: "no-store",
+    },
+    false,
+  );
+  return noCorsResponse ? "cors_blocked" : "unreachable";
 }
 
 export const __testMockDevd = mockDevd;
@@ -357,10 +433,14 @@ export async function scanDevdDevices(
 
 export async function scanDevdLanDevices(
   baseUrl: string = DEFAULT_DEVD_BASE_URL,
+  signal?: AbortSignal,
 ): Promise<DevdLanScanResponse> {
-  return devdJson<DevdLanScanResponse>(baseUrl, "/api/v1/lan/scan", {
-    method: "POST",
-  });
+  return devdJson<DevdLanScanResponse>(
+    baseUrl,
+    "/api/v1/lan/scan",
+    { method: "POST", signal },
+    DEVD_LAN_SCAN_TIMEOUT_MS,
+  );
 }
 
 export async function createDevdLease(
