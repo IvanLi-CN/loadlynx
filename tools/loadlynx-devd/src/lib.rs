@@ -1340,10 +1340,10 @@ fn collect_lan_subnet_bases(
 ) -> Vec<Ipv4Addr> {
     let mut bases = Vec::new();
     for (ip, netmask) in interfaces {
-        if let Some(base) = lan_subnet_base(ip, netmask) {
-            if !bases.contains(&base) {
-                bases.push(base);
-            }
+        if let Some(base) = lan_subnet_base(ip, netmask)
+            && !bases.contains(&base)
+        {
+            bases.push(base);
         }
     }
     bases
