@@ -1159,7 +1159,7 @@ fn router(state: AppState, web_root: Option<PathBuf>, allow_dev_cors: bool) -> R
         router = router.layer(
             CorsLayer::new()
                 .allow_origin(AllowOrigin::predicate(|origin, _request_parts| {
-                    is_allowed_browser_origin(origin)
+                    is_allowed_browser_origin(origin, true)
                 }))
                 .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
                 .allow_headers(tower_http::cors::Any)
@@ -1167,7 +1167,10 @@ fn router(state: AppState, web_root: Option<PathBuf>, allow_dev_cors: bool) -> R
         );
     }
 
-    router = router.layer(middleware::from_fn(reject_disallowed_browser_origin));
+    router = router.layer(middleware::from_fn_with_state(
+        allow_dev_cors,
+        reject_disallowed_browser_origin,
+    ));
 
     if let Some(web_root) = web_root {
         router = router.fallback_service(ServeDir::new(web_root));
@@ -1188,15 +1191,20 @@ fn is_loopback_dev_origin(origin: &HeaderValue) -> bool {
         .any(valid_port)
 }
 
-fn is_allowed_browser_origin(origin: &HeaderValue) -> bool {
-    is_loopback_dev_origin(origin) || origin.to_str().ok() == Some(LOADLYNX_WEB_ORIGIN)
+fn is_allowed_browser_origin(origin: &HeaderValue, allow_dev_cors: bool) -> bool {
+    is_loopback_dev_origin(origin)
+        || (allow_dev_cors && origin.to_str().ok() == Some(LOADLYNX_WEB_ORIGIN))
 }
 
-async fn reject_disallowed_browser_origin(request: Request, next: Next) -> Response {
+async fn reject_disallowed_browser_origin(
+    State(allow_dev_cors): State<bool>,
+    request: Request,
+    next: Next,
+) -> Response {
     if request
         .headers()
         .get(header::ORIGIN)
-        .is_some_and(|origin| !is_allowed_browser_origin(origin))
+        .is_some_and(|origin| !is_allowed_browser_origin(origin, allow_dev_cors))
     {
         return HttpError::forbidden("forbidden_origin", "browser origin is not allowed")
             .into_response();
@@ -1393,6 +1401,19 @@ fn sort_lan_scan_devices(devices: &mut [Value]) {
     });
 }
 
+fn lan_scan_device_hostname(identity: &Value) -> Option<String> {
+    identity
+        .get("hostname")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            identity
+                .get("network")
+                .and_then(|network| network.get("hostname"))
+                .and_then(Value::as_str)
+        })
+        .map(ToOwned::to_owned)
+}
+
 fn lan_scan_client_with_timeout(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
         .timeout(timeout)
@@ -1439,10 +1460,7 @@ async fn scan_lan_devices(State(state): State<AppState>) -> Result<Json<Value>, 
                 let _permit = semaphore.acquire_owned().await.ok()?;
                 let base_url = format!("http://{ip}");
                 let identity = probe_lan_device(&client, &base_url).await?;
-                let hostname = identity
-                    .get("hostname")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
+                let hostname = lan_scan_device_hostname(&identity);
                 Some(json!({
                     "ip": ip.to_string(),
                     "base_url": base_url,
@@ -6324,18 +6342,41 @@ mod tests {
 
     #[test]
     fn browser_bridge_allows_loopback_and_hosted_web_origins() {
-        assert!(is_allowed_browser_origin(&HeaderValue::from_static(
-            "http://127.0.0.1:22848"
-        )));
-        assert!(is_allowed_browser_origin(&HeaderValue::from_static(
-            LOADLYNX_WEB_ORIGIN
-        )));
-        assert!(!is_allowed_browser_origin(&HeaderValue::from_static(
-            "https://example.com"
-        )));
-        assert!(!is_allowed_browser_origin(&HeaderValue::from_static(
-            "http://192.168.31.10:22848"
-        )));
+        assert!(is_allowed_browser_origin(
+            &HeaderValue::from_static("http://127.0.0.1:22848"),
+            false
+        ));
+        assert!(is_allowed_browser_origin(
+            &HeaderValue::from_static(LOADLYNX_WEB_ORIGIN),
+            true
+        ));
+        assert!(!is_allowed_browser_origin(
+            &HeaderValue::from_static(LOADLYNX_WEB_ORIGIN),
+            false
+        ));
+        assert!(!is_allowed_browser_origin(
+            &HeaderValue::from_static("https://example.com"),
+            true
+        ));
+        assert!(!is_allowed_browser_origin(
+            &HeaderValue::from_static("http://192.168.31.10:22848"),
+            true
+        ));
+    }
+
+    #[tokio::test]
+    async fn browser_bridge_rejects_hosted_origin_without_allow_dev_cors() {
+        let app = router(AppState::new(PathBuf::from(".")), None, false);
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/ping")
+            .header(header::ORIGIN, LOADLYNX_WEB_ORIGIN)
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -6537,6 +6578,8 @@ mod tests {
     fn required_identity_fixture() -> Value {
         json!({
             "device_id": "loadlynx-a1b2c3",
+            "hostname": "loadlynx-a1b2c3.local",
+            "short_id": "a1b2c3",
             "digital_fw_version": "digital 0.1.0",
             "analog_fw_version": "analog 0.1.0",
             "protocol_version": 1,
@@ -6571,6 +6614,46 @@ mod tests {
         partial = required_identity_fixture();
         partial["protocol_version"] = json!("1");
         assert!(!is_loadlynx_identity(&partial));
+    }
+
+    #[test]
+    fn lan_scan_device_hostname_prefers_top_level_then_network() {
+        let identity = required_identity_fixture();
+        assert_eq!(
+            lan_scan_device_hostname(&identity).as_deref(),
+            Some("loadlynx-a1b2c3.local")
+        );
+
+        let mut fallback = required_identity_fixture();
+        fallback.as_object_mut().unwrap().remove("hostname");
+        assert_eq!(
+            lan_scan_device_hostname(&fallback).as_deref(),
+            Some("loadlynx-a1b2c3.local")
+        );
+    }
+
+    #[tokio::test]
+    async fn lan_scan_probe_accepts_valid_identity() {
+        let app = Router::new().route(
+            "/api/v1/identity",
+            get(|| async { Json(required_identity_fixture()) }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = lan_scan_client_with_timeout(Duration::from_secs(5)).unwrap();
+        let result = probe_lan_device(&client, &format!("http://{addr}")).await;
+        server.abort();
+
+        let identity = result.expect("valid LoadLynx identity must be accepted");
+        assert_eq!(identity["device_id"], "loadlynx-a1b2c3");
+        assert_eq!(
+            lan_scan_device_hostname(&identity).as_deref(),
+            Some("loadlynx-a1b2c3.local")
+        );
     }
 
     #[test]

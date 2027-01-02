@@ -117,7 +117,13 @@ export async function resolveLanScanError(
     if (error.code === "lan_scan_no_subnet") {
       return t("devices.scanNoSubnet");
     }
-    if (error.status === 404) {
+    if (error.code === "lan_scan_unavailable") {
+      return t("devices.scanDevdInterfaceUnavailable");
+    }
+    if (error.code === "lan_scan_client_unavailable") {
+      return t("devices.scanDevdClientUnavailable");
+    }
+    if (error.status === 404 || error.status === 405) {
       return t("devices.scanDevdUnsupported");
     }
     if (error.code === "NETWORK_ERROR") {
@@ -265,6 +271,14 @@ export function DevicesRoute() {
     devdLanScan.mutate(controller.signal, {
       onError: (error) => {
         if (controller.signal.aborted) return;
+        setLanScanError(
+          t("devices.scanFailed", {
+            message:
+              error instanceof Error
+                ? error.message
+                : t("dashboard.errors.unknown"),
+          }),
+        );
         void resolveLanScanError(error, {
           t,
           devdUrl: DEFAULT_DEVD_BASE_URL,
@@ -272,11 +286,13 @@ export function DevicesRoute() {
           isDevdLoopbackPage:
             typeof window !== "undefined" &&
             isDevdLoopbackPageOrigin(window.location.origin),
-        }).then((message) => {
-          if (lanScanAttempt.current === attempt) {
-            setLanScanError(message);
-          }
-        });
+        })
+          .then((message) => {
+            if (lanScanAttempt.current === attempt) {
+              setLanScanError(message);
+            }
+          })
+          .catch(() => {});
       },
       onSettled: () => {
         if (lanScanAbortRef.current === controller) {

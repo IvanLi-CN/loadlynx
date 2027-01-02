@@ -220,11 +220,14 @@ async function devdJson<T>(
     }
   }
   if (!response.ok) {
-    const envelope = data as { error?: { message?: string; code?: string } };
-    const message = envelope.error?.message ?? `devd HTTP ${response.status}`;
+    const envelope =
+      data && typeof data === "object"
+        ? (data as { error?: { message?: string; code?: string } })
+        : undefined;
+    const message = envelope?.error?.message ?? `devd HTTP ${response.status}`;
     throw new DevdApiError({
       status: response.status,
-      code: envelope.error?.code,
+      code: envelope?.error?.code,
       message,
     });
   }

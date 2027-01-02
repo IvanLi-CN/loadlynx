@@ -412,6 +412,10 @@ export const resources = {
           "无法访问本机 loadlynx-devd（{{url}}）：bridge 可能未启动，或浏览器拦截了跨源/本地网络请求（{{message}}）。请确认已运行 loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors，并允许本站访问本地网络；若已启动仍失败，请将 loadlynx-devd 更新到与当前 Web 页面匹配的 Release 后重试。",
         scanDevdUnsupported:
           "本机 loadlynx-devd 不支持 LAN 扫描，请升级到与当前 Web 页面匹配的 Release 后重试。",
+        scanDevdInterfaceUnavailable:
+          "本机 loadlynx-devd 无法枚举网络接口，请检查系统网络配置后重试。",
+        scanDevdClientUnavailable:
+          "本机 loadlynx-devd 无法初始化 LAN 扫描客户端，请重试或更新 loadlynx-devd。",
         scanNoSubnet:
           "本机未发现可扫描的私网 IPv4 网段（需要 10/172.16–31/192.168 私网地址且前缀不大于 /24）。",
         scannedSubnets: "已扫描网段：{{subnets}}",
@@ -934,6 +938,10 @@ export const resources = {
           "Cannot reach local loadlynx-devd ({{url}}): the bridge may not be running, or the browser blocked the cross-origin/local-network request ({{message}}). Confirm loadlynx-devd bridge-http --bind {{bind}} --allow-dev-cors is running and allow this site to access local network devices; if it still fails, update loadlynx-devd to the Release matching this Web page and retry.",
         scanDevdUnsupported:
           "This local loadlynx-devd does not support LAN scanning. Update loadlynx-devd to the Release matching this Web page and try again.",
+        scanDevdInterfaceUnavailable:
+          "Local loadlynx-devd could not enumerate network interfaces. Check the system network configuration and try again.",
+        scanDevdClientUnavailable:
+          "Local loadlynx-devd could not initialize the LAN scan client. Retry or update loadlynx-devd.",
         scanNoSubnet:
           "No scannable private IPv4 subnet was found on this machine (requires 10/172.16–31/192.168 with prefix <= /24).",
         scannedSubnets: "Scanned subnets: {{subnets}}",

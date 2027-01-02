@@ -278,3 +278,21 @@ test("devd client maps error envelopes into DevdApiError", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("devd client maps empty non-2xx responses into DevdApiError", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 404 });
+
+  try {
+    await expect(
+      __testDevdJson("http://127.0.0.1:30180", "/api/v1/lan/scan"),
+    ).rejects.toMatchObject({
+      name: "DevdApiError",
+      status: 404,
+      code: undefined,
+      message: "devd HTTP 404",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -109,6 +109,38 @@ test("LAN scan errors distinguish subnet, browser blocking, and unreachable devd
   ).resolves.toBe("devices.scanDevdUnsupported");
   expect(t).toHaveBeenLastCalledWith("devices.scanDevdUnsupported");
 
+  await expect(
+    resolveLanScanError(
+      new DevdApiError({ status: 405, message: "devd HTTP 405" }),
+      baseOptions,
+    ),
+  ).resolves.toBe("devices.scanDevdUnsupported");
+  expect(t).toHaveBeenLastCalledWith("devices.scanDevdUnsupported");
+
+  await expect(
+    resolveLanScanError(
+      new DevdApiError({
+        status: 503,
+        code: "lan_scan_unavailable",
+        message: "interface enumeration failed",
+      }),
+      baseOptions,
+    ),
+  ).resolves.toBe("devices.scanDevdInterfaceUnavailable");
+  expect(t).toHaveBeenLastCalledWith("devices.scanDevdInterfaceUnavailable");
+
+  await expect(
+    resolveLanScanError(
+      new DevdApiError({
+        status: 503,
+        code: "lan_scan_client_unavailable",
+        message: "client build failed",
+      }),
+      baseOptions,
+    ),
+  ).resolves.toBe("devices.scanDevdClientUnavailable");
+  expect(t).toHaveBeenLastCalledWith("devices.scanDevdClientUnavailable");
+
   const networkError = new DevdApiError({
     status: 0,
     code: "NETWORK_ERROR",

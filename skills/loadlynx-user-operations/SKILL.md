@@ -83,7 +83,7 @@ loadlynx-devd bridge-http --bind 127.0.0.1:30180 --allow-dev-cors
 ```
 
 - Keep the bridge running while the browser uses it. Do not expose it on non-loopback interfaces.
-- `--allow-dev-cors` trusts the hosted LoadLynx Web origin in addition to loopback origins. Only start the bridge while using the trusted hosted page; it exposes local USB control, flash, reset, and serial endpoints, while WiFi credentials still require a loopback origin.
+- `--allow-dev-cors` trusts the hosted LoadLynx Web origin in addition to loopback origins. Only start the bridge while using the trusted hosted page; it exposes local USB control, flash, reset, and serial endpoints. `GET /api/v1/wifi/credentials` still requires a loopback browser origin.
 - Do not edit project-local caches or developer selector files by hand.
 
 ## CLI Device Memory
