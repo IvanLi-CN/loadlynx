@@ -477,7 +477,12 @@ fn fill_stream_bytes(
                 // Copy + apply gain.
                 let src = &pcm_mono_s16le[offset_bytes..offset_bytes + take];
                 let dst = &mut out_buf[out..out + take];
-                for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+                for (d, s) in dst
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<2>().0)
+                {
                     let sample = i16::from_le_bytes([s[0], s[1]]) as i32;
                     let scaled = (sample * PCM_GAIN_Q8) >> 8;
                     let scaled = scaled.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
@@ -767,7 +772,7 @@ fn fill_mixed_bytes(
     }
 
     // Overlay: prompt tone square wave.
-    for s in out_buf.chunks_exact_mut(2) {
+    for s in out_buf.as_chunks_mut::<2>().0 {
         // Read the current duty *per sample* so short pulses (e.g. 16ms detent ticks)
         // are not lost when TX_CHUNK_BYTES is larger than the pulse width.
         let duty = PROMPT_TONE_DUTY_PCT.load(Ordering::Relaxed) as u8;
@@ -865,7 +870,7 @@ pub async fn speaker_task(
     // Prefill the ring so the boot playlist starts smoothly (avoid initial "silence gap"
     // while waiting for the first DMA EOF interrupts).
     tx_ring.fill(0);
-    for chunk in tx_ring.chunks_exact_mut(TX_CHUNK_BYTES) {
+    for chunk in tx_ring.as_chunks_mut::<TX_CHUNK_BYTES>().0 {
         let _ = fill_mixed_bytes(&assets, &mut voice, &mut tone, false, false, chunk);
     }
 

@@ -1516,8 +1516,7 @@ async fn write_usb_set_output_enabled_response(
         let requested_load_enabled = enable && setpoint_i_ma != 0;
         let changed;
         let output_enabled;
-        let effective_i_ma;
-        if control::calibration_mode_uses_cc_override(cal_mode) {
+        let effective_i_ma = if control::calibration_mode_uses_cc_override(cal_mode) {
             let mut guard = control.lock().await;
             if requested_load_enabled {
                 let min_v_mv = guard.effective_output_command(cal_mode).preset.min_v_mv;
@@ -1546,11 +1545,11 @@ async fn write_usb_set_output_enabled_response(
             changed = before.preset.target_i_ma != after.preset.target_i_ma
                 || before.output_enabled != after.output_enabled;
             output_enabled = after.output_enabled;
-            effective_i_ma = if output_enabled {
+            if output_enabled {
                 after.preset.target_i_ma
             } else {
                 0
-            };
+            }
         } else {
             let mut guard = control.lock().await;
             if requested_load_enabled {
@@ -1594,12 +1593,12 @@ async fn write_usb_set_output_enabled_response(
             changed =
                 before.preset != after.preset || before.output_enabled != after.output_enabled;
             output_enabled = after.output_enabled;
-            effective_i_ma = if output_enabled {
+            if output_enabled {
                 after.preset.target_i_ma
             } else {
                 0
-            };
-        }
+            }
+        };
         if changed {
             bump_control_rev();
         }
@@ -7576,7 +7575,7 @@ fn log_framebuffer_span(label: &'static str, framebuffer: &[u8]) {
     let mut max = 0u16;
     let mut checksum = 0u32;
 
-    for chunk in framebuffer.chunks_exact(2) {
+    for chunk in framebuffer.as_chunks::<2>().0 {
         let px = u16::from_be_bytes([chunk[0], chunk[1]]);
         if px < min {
             min = px;
