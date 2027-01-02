@@ -156,24 +156,22 @@ pub async fn mdns_task(
 
 ### Web 前端侧
 
-#### devd 扫描 hooks
+#### LAN 扫描客户端
 
-在 `web/src/devd/` 中提供 LAN 扫描客户端：
+Web 前端通过本机 devd 的 `POST /api/v1/lan/scan` 触发扫描，并消费 `{ subnets, devices }` 结果：
 
-- `scanDevdLanDevices(baseUrl?)` 调用 `POST /api/v1/lan/scan`，返回 `{ subnets, devices }`；
-- `useDevdLanScan()` 管理请求状态；
-- `DevicesRoute` 只负责触发扫描与展示结果，不在浏览器侧枚举网卡或推导网段；
-- 扫描失败时区分浏览器网络失败 `NETWORK_ERROR`（由 Web 客户端合成）与 devd 返回的 `lan_scan_no_subnet`、`lan_scan_unavailable`、`lan_scan_client_unavailable` 等情况。
+- 前端负责管理扫描请求状态与展示结果，不在浏览器侧枚举网卡或推导网段；
+- 扫描失败时区分浏览器网络失败与 devd 返回的 `lan_scan_no_subnet`、`lan_scan_unavailable`、`lan_scan_client_unavailable` 等情况。
 
 #### 更新设备管理界面
 
-在 `web/src/routes/devices.tsx` 中：
+在设备管理界面中：
 
 - 在“添加真实设备”的对话框中：
   - 增加输入示例文案：
     - “推荐使用设备屏幕显示的 `.local` 名称，例如 `http://loadlynx-a1b2c3.local`；若无效则改用 IP 地址”；
   - 增加“扫描当前网络”按钮：
-    - 点击后调用 `useDevdLanScan`，由本机 devd 执行扫描；
+    - 点击后由本机 devd 执行扫描；
     - 扫描完成后，在对话框下方展示候选设备列表；
     - 用户点击添加，将 IP 作为 `baseUrl` 存储。
 

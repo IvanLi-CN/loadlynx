@@ -14,7 +14,7 @@ export const DEFAULT_DEVD_BASE_URL =
   import.meta.env.VITE_LOADLYNX_DEVD_URL ?? "http://127.0.0.1:30180";
 
 const DEVD_HEALTH_TIMEOUT_MS = 3_000;
-const DEVD_LAN_SCAN_TIMEOUT_MS = 15_000;
+const DEVD_LAN_SCAN_TIMEOUT_MS = 60_000;
 
 function withTimeoutSignal(
   signal: AbortSignal | null | undefined,

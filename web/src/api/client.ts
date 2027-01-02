@@ -34,7 +34,6 @@ export {
   isDevdCompatBaseUrl,
   isDevdLoopbackPageOrigin,
   isHttpApiError,
-  isLoopbackPageOrigin,
   isMockBaseUrl,
   supportsBackupWifiCredentials,
 } from "./client-core.ts";

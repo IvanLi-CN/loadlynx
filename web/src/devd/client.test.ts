@@ -111,12 +111,12 @@ test("devd client maps scan timeouts into NETWORK_ERROR", async () => {
     const request = scanDevdLanDevices("http://127.0.0.1:30180").catch(
       (error: unknown) => error,
     );
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     const error = await request;
     expect(error).toBeInstanceOf(DevdApiError);
     expect(error).toMatchObject({
       code: "NETWORK_ERROR",
-      message: expect.stringContaining("timed out after 15000ms"),
+      message: expect.stringContaining("timed out after 60000ms"),
     });
   } finally {
     globalThis.fetch = originalFetch;
