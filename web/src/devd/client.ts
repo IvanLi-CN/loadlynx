@@ -326,7 +326,7 @@ export async function classifyDevdNetworkFailure(
     );
     return "reachable";
   } catch {
-    // Retry without CORS so a reachable server that omits CORS/LNA headers
+    // Retry without CORS so a reachable server that omits CORS/PNA headers
     // can be distinguished from an unreachable daemon.
   }
   try {

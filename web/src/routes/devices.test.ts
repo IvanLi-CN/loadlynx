@@ -3,7 +3,11 @@ import { expect, test } from "vitest";
 import { HttpApiError } from "../api/client.ts";
 import type { FastStatusView } from "../api/types.ts";
 import { DevdApiError } from "../devd/client.ts";
-import { getOverviewTopRightDetail, resolveLanScanError } from "./devices.tsx";
+import {
+  getOverviewTopRightDetail,
+  resolveDevdBridgeBind,
+  resolveLanScanError,
+} from "./devices.tsx";
 
 function t(key: string): string {
   const translations: Record<string, string> = {
@@ -137,4 +141,17 @@ test("LAN scan errors distinguish subnet, browser blocking, and unreachable devd
       classifyNetworkFailure: async () => "reachable",
     }),
   ).resolves.toBe('devices.scanFailed|{"message":"Failed to fetch"}');
+});
+
+test("devd bridge bind normalizes localhost and rejects non-IP hosts", () => {
+  expect(resolveDevdBridgeBind("http://localhost:30180")).toBe(
+    "127.0.0.1:30180",
+  );
+  expect(resolveDevdBridgeBind("http://127.0.0.1:30180")).toBe(
+    "127.0.0.1:30180",
+  );
+  expect(resolveDevdBridgeBind("http://[::1]:30180")).toBe("[::1]:30180");
+  expect(resolveDevdBridgeBind("http://devd.local:30180")).toBe(
+    "127.0.0.1:30180",
+  );
 });

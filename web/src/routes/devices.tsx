@@ -173,6 +173,22 @@ async function readIdentityForBinding(
   }
 }
 
+export function resolveDevdBridgeBind(baseUrl: string): string {
+  try {
+    const url = new URL(baseUrl);
+    const hostname = url.hostname === "localhost" ? "127.0.0.1" : url.hostname;
+    const isIpv4 =
+      /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) &&
+      hostname.split(".").every((part) => Number(part) <= 255);
+    const isIpv6 = /^\[[0-9a-f:]+\]$/i.test(hostname);
+    if (!isIpv4 && !isIpv6) return "127.0.0.1:30180";
+    const port = url.port || (url.protocol === "https:" ? "443" : "80");
+    return `${hostname}:${port}`;
+  } catch {
+    return "127.0.0.1:30180";
+  }
+}
+
 export function DevicesRoute() {
   const { t } = useTranslation();
   const deviceStore = useDeviceStore();
@@ -216,13 +232,10 @@ export function DevicesRoute() {
   const [devdDevices, setDevdDevices] = useState<DevdDevice[]>([]);
   const [selectedDevdDeviceId, setSelectedDevdDeviceId] = useState("");
   const [devdError, setDevdError] = useState<string | null>(null);
-  const devdBridgeBind = useMemo(() => {
-    try {
-      return new URL(DEFAULT_DEVD_BASE_URL).host;
-    } catch {
-      return "127.0.0.1:30180";
-    }
-  }, []);
+  const devdBridgeBind = useMemo(
+    () => resolveDevdBridgeBind(DEFAULT_DEVD_BASE_URL),
+    [],
+  );
 
   const lanScanDevices = devdLanScan.data?.devices ?? [];
   const lanScanSubnets = devdLanScan.data?.subnets ?? [];
@@ -744,9 +757,7 @@ export function DevicesRoute() {
                     </div>
 
                     {lanScanError ? (
-                      <div className="text-error text-sm">
-                        {t("devices.scanFailed", { message: lanScanError })}
-                      </div>
+                      <div className="text-error text-sm">{lanScanError}</div>
                     ) : null}
 
                     {lanScanDevices.length > 0 ? (

@@ -2,7 +2,7 @@
 
 ## 背景与目标
 
-数字板（ESP32-S3）当前使用 `esp-hal` + `esp-wifi` + `embassy-net` 提供 HTTP API（端口 80），Web 前端通过 `baseUrl` 与每台设备通信，并已经为 CORS、Private Network Access 与 Local Network Access 配置了必要的响应头，允许远端托管的 Web 前端访问局域网中的设备。
+数字板（ESP32-S3）当前使用 `esp-hal` + `esp-wifi` + `embassy-net` 提供 HTTP API（端口 80），Web 前端通过 `baseUrl` 与每台设备通信，并已经为 CORS 与旧版 Private Network Access 预检配置了必要的响应头；Local Network Access 采用浏览器权限模型，由 Web 侧的地址空间声明与用户授权处理，不通过自定义预检头协商。
 
 现状问题是：用户需要手动输入设备 IP 地址，既不友好又容易出错。硬件侧已经具备本地显示屏，可以在设备上显示名称与网络信息。本设计希望利用 mDNS/.local 主机名和有限范围的局域网扫描，改善设备发现体验，同时保持实现简单、行为可预测。
 
@@ -163,7 +163,7 @@ pub async fn mdns_task(
 - `scanDevdLanDevices(baseUrl?)` 调用 `POST /api/v1/lan/scan`，返回 `{ subnets, devices }`；
 - `useDevdLanScan()` 管理请求状态；
 - `DevicesRoute` 只负责触发扫描与展示结果，不在浏览器侧枚举网卡或推导网段；
-- 扫描失败时按 devd 错误码区分 `NETWORK_ERROR` 与 `lan_scan_no_subnet` 等情况。
+- 扫描失败时区分浏览器网络失败 `NETWORK_ERROR`（由 Web 客户端合成）与 devd 返回的 `lan_scan_no_subnet`、`lan_scan_unavailable`、`lan_scan_client_unavailable` 等情况。
 
 #### 更新设备管理界面
 

@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response, sse::Event, sse::Sse},
     routing::{delete, get, post},
@@ -1156,17 +1156,15 @@ fn router(state: AppState, web_root: Option<PathBuf>, allow_dev_cors: bool) -> R
         .with_state(state);
 
     if allow_dev_cors {
-        router = router
-            .layer(
-                CorsLayer::new()
-                    .allow_origin(AllowOrigin::predicate(|origin, _request_parts| {
-                        is_allowed_browser_origin(origin)
-                    }))
-                    .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-                    .allow_headers(tower_http::cors::Any)
-                    .allow_private_network(true),
-            )
-            .layer(middleware::from_fn(add_local_network_allow_header));
+        router = router.layer(
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::predicate(|origin, _request_parts| {
+                    is_allowed_browser_origin(origin)
+                }))
+                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+                .allow_headers(tower_http::cors::Any)
+                .allow_private_network(true),
+        );
     }
 
     router = router.layer(middleware::from_fn(reject_disallowed_browser_origin));
@@ -1204,26 +1202,6 @@ async fn reject_disallowed_browser_origin(request: Request, next: Next) -> Respo
             .into_response();
     }
     next.run(request).await
-}
-
-async fn add_local_network_allow_header(request: Request, next: Next) -> Response {
-    let requested = request
-        .headers()
-        .get("access-control-request-local-network")
-        .and_then(|value| value.to_str().ok())
-        == Some("true");
-    let origin_allowed = request
-        .headers()
-        .get(header::ORIGIN)
-        .is_some_and(is_allowed_browser_origin);
-    let mut response = next.run(request).await;
-    if requested && origin_allowed {
-        response.headers_mut().insert(
-            HeaderName::from_static("access-control-allow-local-network"),
-            HeaderValue::from_static("true"),
-        );
-    }
-    response
 }
 
 fn is_wifi_credentials_origin_allowed(origin: Option<&HeaderValue>) -> bool {
@@ -1410,19 +1388,36 @@ fn sort_lan_scan_devices(devices: &mut [Value]) {
     });
 }
 
+fn lan_scan_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_millis(LAN_SCAN_PER_HOST_TIMEOUT_MS))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
+async fn probe_lan_device(client: &reqwest::Client, base_url: &str) -> Option<Value> {
+    let response = client
+        .get(format!("{base_url}/api/v1/identity"))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let identity: Value = response.json().await.ok()?;
+    is_loadlynx_identity(&identity).then_some(identity)
+}
+
 async fn scan_lan_devices(State(state): State<AppState>) -> Result<Json<Value>, HttpError> {
     let bases = local_lan_subnet_bases()?;
     let subnets = lan_scan_subnets_or_error(&bases)?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(LAN_SCAN_PER_HOST_TIMEOUT_MS))
-        .no_proxy()
-        .build()
-        .map_err(|error| {
-            HttpError::retryable(
-                "lan_scan_client_unavailable",
-                format!("failed to build LAN scan client: {error}"),
-            )
-        })?;
+    let client = lan_scan_client().map_err(|error| {
+        HttpError::retryable(
+            "lan_scan_client_unavailable",
+            format!("failed to build LAN scan client: {error}"),
+        )
+    })?;
     let semaphore = state.lan_scan_semaphore.clone();
     let mut tasks = JoinSet::new();
     for base in bases {
@@ -1433,22 +1428,15 @@ async fn scan_lan_devices(State(state): State<AppState>) -> Result<Json<Value>, 
             let semaphore = semaphore.clone();
             tasks.spawn(async move {
                 let _permit = semaphore.acquire_owned().await.ok()?;
-                let url = format!("http://{ip}/api/v1/identity");
-                let response = client.get(url).send().await.ok()?;
-                if !response.status().is_success() {
-                    return None;
-                }
-                let identity: Value = response.json().await.ok()?;
-                if !is_loadlynx_identity(&identity) {
-                    return None;
-                }
+                let base_url = format!("http://{ip}");
+                let identity = probe_lan_device(&client, &base_url).await?;
                 let hostname = identity
                     .get("hostname")
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned);
                 Some(json!({
                     "ip": ip.to_string(),
-                    "base_url": format!("http://{ip}"),
+                    "base_url": base_url,
                     "hostname": hostname,
                     "identity": identity,
                 }))
@@ -6342,7 +6330,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_bridge_cors_allows_private_and_local_network_preflight() {
+    async fn browser_bridge_cors_allows_private_network_preflight() {
         let app = router(AppState::new(PathBuf::from(".")), None, true);
         let request = Request::builder()
             .method(Method::OPTIONS)
@@ -6351,7 +6339,6 @@ mod tests {
             .header("access-control-request-method", "POST")
             .header("access-control-request-headers", "content-type")
             .header("access-control-request-private-network", "true")
-            .header("access-control-request-local-network", "true")
             .body(Body::empty())
             .unwrap();
 
@@ -6372,13 +6359,30 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("true")
         );
-        assert_eq!(
-            response
-                .headers()
-                .get("access-control-allow-local-network")
-                .and_then(|value| value.to_str().ok()),
-            Some("true")
-        );
+    }
+
+    #[tokio::test]
+    async fn lan_scan_probe_does_not_follow_redirects() {
+        let app = Router::new()
+            .route(
+                "/api/v1/identity",
+                get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/redirect-target")]) }),
+            )
+            .route(
+                "/redirect-target",
+                get(|| async { Json(required_identity_fixture()) }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = lan_scan_client().unwrap();
+        let result = probe_lan_device(&client, &format!("http://{addr}")).await;
+        server.abort();
+
+        assert!(result.is_none());
     }
 
     #[tokio::test]

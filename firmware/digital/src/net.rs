@@ -1563,7 +1563,6 @@ async fn write_http_response(
     const CORS_ALLOW_METHODS: &str = "GET, PUT, POST, DELETE, OPTIONS";
     const CORS_ALLOW_HEADERS: &str = "Content-Type";
     const CORS_ALLOW_PRIVATE_NETWORK: &str = "true";
-    const CORS_ALLOW_LOCAL_NETWORK: &str = "true";
 
     let allow_origin = cors_origin.unwrap_or("*");
     let vary_origin = if cors_origin.is_some() {
@@ -1582,7 +1581,6 @@ async fn write_http_response(
          Access-Control-Allow-Methods: {}\r\n\
          Access-Control-Allow-Headers: {}\r\n\
          Access-Control-Allow-Private-Network: {}\r\n\
-         Access-Control-Allow-Local-Network: {}\r\n\
          Connection: close\r\n\
          Content-Length: {}\r\n\
          \r\n",
@@ -1593,7 +1591,6 @@ async fn write_http_response(
         CORS_ALLOW_METHODS,
         CORS_ALLOW_HEADERS,
         CORS_ALLOW_PRIVATE_NETWORK,
-        CORS_ALLOW_LOCAL_NETWORK,
         body.len()
     );
     socket_write_all(socket, head.as_bytes()).await?;
@@ -1608,7 +1605,6 @@ async fn write_sse_response_head(
     const CORS_ALLOW_METHODS: &str = "GET, PUT, POST, DELETE, OPTIONS";
     const CORS_ALLOW_HEADERS: &str = "Content-Type";
     const CORS_ALLOW_PRIVATE_NETWORK: &str = "true";
-    const CORS_ALLOW_LOCAL_NETWORK: &str = "true";
 
     let allow_origin = cors_origin.unwrap_or("*");
     let vary_origin = if cors_origin.is_some() {
@@ -1628,7 +1624,6 @@ async fn write_sse_response_head(
          Access-Control-Allow-Methods: {}\r\n\
          Access-Control-Allow-Headers: {}\r\n\
          Access-Control-Allow-Private-Network: {}\r\n\
-         Access-Control-Allow-Local-Network: {}\r\n\
          Connection: keep-alive\r\n\
          \r\n",
         allow_origin,
@@ -1636,7 +1631,6 @@ async fn write_sse_response_head(
         CORS_ALLOW_METHODS,
         CORS_ALLOW_HEADERS,
         CORS_ALLOW_PRIVATE_NETWORK,
-        CORS_ALLOW_LOCAL_NETWORK,
     );
 
     socket_write_all(socket, head.as_bytes()).await
