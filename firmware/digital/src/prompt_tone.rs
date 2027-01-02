@@ -200,7 +200,7 @@ pub fn enqueue_ui_fail() {
 /// Example: touch-down on a non-interactive area of the screen.
 pub fn notify_local_activity() {
     // Saturate to keep it bounded; we only care about "non-zero".
-    let _ = LOCAL_ACTIVITY.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+    let _ = LOCAL_ACTIVITY.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
         Some(v.saturating_add(1).min(1_000_000))
     });
     WAKE.signal(());
